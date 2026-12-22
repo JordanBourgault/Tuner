@@ -50,6 +50,13 @@ class FreeTuner(private val sampleRate: Int = 48_000) {
     /** Locked on a string that may stand up to three semitones flat, on a piano long untuned. */
     var farFlat = false
 
+    /** Locked on a string that sounds by itself, the others muted: read by several of its overtones, and held when the damper falls. */
+    var alone = false
+        set(v) { if (v != field) { field = v; startNote(note) } }
+    private var lone: LoneString? = null
+    /** The latest readings of [lone], to go back to where the string stood before the damper touched it. */
+    private val told = ArrayDeque<Double>()
+
     var state = Tuning()
         private set
 
@@ -108,7 +115,7 @@ class FreeTuner(private val sampleRate: Int = 48_000) {
         val sounding = db - floorDb >= if (state.sounding && fineCents.size >= MIN_FINE && hopsSinceFine < patience) FOLLOW_DB else SOUND_DB
         hopsSinceStrike++
         if (struck) {
-            hopsSinceStrike = 0
+            hopsSinceStrike = 0; lone?.struck()
             val lock = lockedMidi
             // locked on a string that is being read: a creak of the lever or the thump of a key must not wipe that out
             if (lock != null && lock < TopNotes.LOWEST_MIDI && reader != null && hopsSinceFine < patience) { if (levelBefore == null) levelBefore = partialDb(HISTORY - PARTIAL_WINDOW - HOP); soundBefore = quieter; patience = CLICK_HOPS }
@@ -128,7 +135,7 @@ class FreeTuner(private val sampleRate: Int = 48_000) {
     }
 
     private fun newStrike() {
-        strikes++; patience = STALE_HOPS
+        strikes++; patience = STALE_HOPS; told.clear()
         lastGuess = null; topHz.clear(); roughHz.clear(); stiffness.clear(); fineCents.clear(); topNote = false
     }
 
@@ -189,26 +196,35 @@ class FreeTuner(private val sampleRate: Int = 48_000) {
         roughHz += f1; if (roughHz.size > 5) roughHz.removeAt(0)
         stiffness += b
         val rough = median(roughHz)
+        lone?.lookAt(Notes.centsOff(rough, targetHz(midi)), told.isNotEmpty() && hopsSinceFine < 3)
         val k = PartialMap.listening(midi)
         val at = k * rough * StringMeasure.ratio(k, median(stiffness))
         val r = reader
         // the reader hears about 20 cents around where it is pointed, so point it at the string, not at the target
         if (r == null || readerPartial != k) { reader = PhaseReader(sampleRate, at); readerPartial = k }
-        else if (abs(Notes.centsOff(at, r.targetHz)) > REAIM_CENTS) { r.retarget(at); fineCents.clear() }
+        else if (abs(Notes.centsOff(at, r.targetHz)) > REAIM_CENTS) { r.retarget(at); if (lone == null) fineCents.clear() }
     }
 
     private fun startNote(midi: Int?) {
         note = midi
-        reader = null; fineCents.clear(); roughHz.clear(); stiffness.clear(); topNote = false; hopsSinceFine = 0; levelBefore = null
+        reader = null; fineCents.clear(); roughHz.clear(); stiffness.clear(); topNote = false; hopsSinceFine = 0; levelBefore = null; told.clear()
+        val c = curve; lone = if (alone && midi != null && c != null && lockedMidi == midi && midi < TopNotes.LOWEST_MIDI) LoneString(midi, c, sampleRate) else null
     }
 
     private fun readFine() {
+        lone?.let { l ->
+            hopsSinceFine++
+            val c = l.read(recent, minOf(hopsSinceStrike, 1000) * HOP)
+            if (c != null) { fineCents.addLast(c); told.addLast(c); if (told.size > LoneString.LOOKBACK + 4) told.removeFirst(); if (fineCents.size > STEADY_HOPS) fineCents.removeFirst(); hopsSinceFine = 0; if (hopsSinceStrike > 3) patience = STALE_HOPS }
+        }
         val r = reader ?: return
         val midi = note ?: return
-        hopsSinceFine++; levelDb = null
+        if (lone == null) hopsSinceFine++
+        levelDb = null
         val reading = r.push(hop) ?: return
         if (!reading.shown || stiffness.isEmpty()) return
         levelDb = 10 * log10(reading.rawPower + 1e-20)
+        if (lone != null) return
         val target = curve?.partialHz(midi, readerPartial)
             ?: (readerPartial * targetHz(midi) * StringMeasure.ratio(readerPartial, median(stiffness)))
         fineCents.addLast(Notes.centsOff(reading.hz, target)); if (fineCents.size > STEADY_HOPS) fineCents.removeFirst()
@@ -218,9 +234,15 @@ class FreeTuner(private val sampleRate: Int = 48_000) {
     private fun show(sounding: Boolean) {
         val midi = note ?: return
         val locked = lockedMidi != null
+        if (lone?.damped == true) {
+            // the needle stays where the string stood, not where the damper pushed it
+            state = state.copy(midi = midi, cents = told.firstOrNull()?.takeIf { state.sounding } ?: state.cents, steady = false, sounding = false, locked = locked, strikes = strikes); return
+        }
         if (!sounding) { state = state.copy(midi = midi, sounding = false, locked = locked, strikes = strikes); return }
         val fineNow = fineCents.size >= MIN_FINE && hopsSinceFine < patience
         state = when {
+            // a moment more and it can be read properly; the first guess is ten cents out
+            !fineNow && lone != null && hopsSinceStrike < PATIENT_HOPS -> state.copy(midi = midi, steady = false, sounding = false, locked = locked, strikes = strikes)
             fineNow -> {
                 val s = fineCents.sorted()
                 Tuning(midi, median(fineCents.takeLast(MIN_FINE * 2)), true, s.size == STEADY_HOPS && s[s.size - 3] - s[2] <= STEADY_CENTS, true, locked, strikes, levelDb)
@@ -249,6 +271,7 @@ class FreeTuner(private val sampleRate: Int = 48_000) {
         private const val STRUCK_PARTIAL_DB = 3.0
         private const val PARTIAL_WINDOW = 4096
         private const val FIRST_LOOK_HOPS = 5
+        private const val PATIENT_HOPS = 14
         private const val LOOK_EVERY_HOPS = 3
         /** About half a second. */
         private const val NAMING_HOPS = 24

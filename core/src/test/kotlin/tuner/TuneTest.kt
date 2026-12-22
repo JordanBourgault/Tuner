@@ -58,17 +58,17 @@ class TuneTest {
         fun pair(m: Int, d: Double, s: Double = 3.4) = struck(m, 0.0, s).let { a -> val o = struck(m, d, s); FloatArray(a.size) { (a[it] + 0.8f * o[it]) / 2 } }
         for (m in listOf(29, 36, 41, 48, 54, 60, 66, 72, 80)) {
             for (d in listOf(-9.0, 1.0, 2.0, 3.0, 6.0, 12.0, 18.0)) {
-                val said = StringTuner(m, curve).hear(pair(m, d)).beating
+                val said = StringTuner(m, curve, true).hear(pair(m, d)).beating
                 assertNotEquals(false, said, "$m, $d apart must never be called still")
                 // seconds from beat to beat on the partial listened to; slower than the ring and nobody can tell
                 val k = at.clavierhaus.claviertuner.measure.PartialMap.listening(m)
                 val every = 1 / (curve.partialHz(m, k) * abs(2.0.pow(d / 1200) - 1))
                 if (every < 1.5) assertEquals(true, said, "$m, $d apart, a beat every $every s")
             }
-            val together = StringTuner(m, curve).hear(pair(m, 0.0)).beating
+            val together = StringTuner(m, curve, true).hear(pair(m, 0.0)).beating
             // the lowest strings take so long to settle that saying nothing is right too
             if (m >= 36) assertEquals(false, together, "$m together") else assertNotEquals(true, together, "$m together")
-            assertNull(StringTuner(m, curve).hear(pair(m, 0.0, 1.6)).beating, "too short to say")
+            assertNull(StringTuner(m, curve, true).hear(pair(m, 0.0, 1.6)).beating, "too short to say")
         }
     }
 

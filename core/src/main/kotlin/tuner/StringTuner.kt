@@ -10,7 +10,7 @@ data class StringView(
     val phase: StringTuner.Phase = StringTuner.Phase.TUNE,
     val blows: Int = 0,
     val hint: StringTuner.Hint? = null,
-    /** Several strings sounding: true when they are heard to beat, false when still, null when it cannot be told. */
+    /** Several strings sounding, never said of one alone: true when they are heard to beat, false when still, null when it cannot be told. */
     val beating: Boolean? = null,
     /** The string against the one it is matched to. */
     val unison: Unison? = null,
@@ -41,7 +41,7 @@ class StringTuner(val midi: Int, curve: Curve, private val byEar: Boolean = fals
     private val firstLooks = ArrayList<Double>()
     /** The first moments after a strike wander by themselves, longer in the bass. */
     private val settling = if (midi < 60) 35 else 20
-    private val tuner = FreeTuner().apply { this.curve = curve; farFlat = raise != null; lockedMidi = midi }
+    private val tuner = FreeTuner().apply { this.curve = curve; farFlat = raise != null; lockedMidi = midi; alone = !byEar }
     val aboveRoomDb get() = tuner.aboveRoomDb
     var view = StringView(tuner.state, aim = if (byEar) 0.0 else raise?.aim(null) ?: 0.0)
         private set
@@ -103,8 +103,8 @@ class StringTuner(val midi: Int, curve: Curve, private val byEar: Boolean = fals
         if (t.fine) now += cents
         t.levelDb?.let { loudness += it }
 
-        val beat = beating() ?: view.beating.takeIf { now.size < settling }
         if (byEar) {
+            val beat = beating() ?: view.beating.takeIf { now.size < settling }
             val unison = if (pair != null && hops++ % UNISON_EVERY == 0) (pair.read()?.also { fresh = true } ?: view.unison.takeIf { fresh || hopsSince < FORGET }) else view.unison
             view = view.copy(tuning = t, hint = hint, beating = beat, unison = unison, unisonOld = unison != null && !fresh)
             return
@@ -128,7 +128,7 @@ class StringTuner(val midi: Int, curve: Curve, private val byEar: Boolean = fals
             hint == Hint.MOVED && !(t.fine && inTune) -> Hint.MOVED
             else -> null
         }
-        view = view.copy(tuning = t, phase = phase, blows = blows, hint = hint, beating = beat)
+        view = view.copy(tuning = t, phase = phase, blows = blows, hint = hint)
     }
 
     /**

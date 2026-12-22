@@ -161,6 +161,9 @@ The live reading is pointed at the string and not at its target, so it is fine a
 - [x] Debug recording and replay: used for one session of 10 minutes (A#2, C4, A6; 22 Dec 2026). The replay gives what the phone showed.
 - [x] Soft notes: the room level no longer creeps up under a ringing note, clicks no longer wipe a reading, and the last strike's answer
   is dropped after half a second. On that session second and third strings are shown about twice as long as before.
+- [x] A string sounding alone is read by up to six of its overtones, each weighing as much as it is loud. On a recording of the owner's C3
+  (22 Dec 2026) the overtone listened to faded away for a moment 2 s into the ring, and the needle swung by up to 12 c in the first
+  second, by 8 c at the fade and by 5 c as the damper fell. The same recording now reads within 1 c throughout.
 - [x] A string that beats by itself (A6 left, 2.5 c) is learned while it sounds alone and set aside. A third string sounding gives a
   warning and no direction. Not yet tried live.
 - [x] Step 4, rough pass (built, not yet used at a piano)
