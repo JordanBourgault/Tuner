@@ -123,7 +123,10 @@ fun SampleScreen(state: AppState, onAim: (Int) -> Unit, onDone: () -> Unit, onRe
 }
 
 @Composable
-fun ResultScreen(p: Piano, curve: Curve, onTune: () -> Unit, onHome: () -> Unit) = Page(p.name, { BigButton("Tune freely on this curve", onClick = onTune); TextButton(onHome) { Text("Your pianos") } }) {
+fun ResultScreen(p: Piano, curve: Curve, onTune: () -> Unit, onFree: () -> Unit, onHome: () -> Unit) = Page(p.name, {
+    BigButton(if (p.run != null) "Go on tuning" else "Tune this piano", onClick = onTune)
+    Row { TextButton(onFree) { Text("Free tuning") }; TextButton(onHome) { Text("Your pianos") } }
+}) {
     Text("This is your piano's own tuning. It is saved.", style = MaterialTheme.typography.titleMedium)
     CurvePicture(curve)
     Text("The lowest key belongs ${abs(curve.stretch(21)).roundToInt()} cents ${side(curve.stretch(21))} plain equal temperament, and the highest ${abs(curve.stretch(108)).roundToInt()} cents ${side(curve.stretch(108))} it. Real strings are stiff, and this is what makes octaves sound clean on yours.")

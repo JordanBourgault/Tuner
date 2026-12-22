@@ -20,6 +20,8 @@ data class Tuning(
     val locked: Boolean = false,
     /** How many times something has been struck so far. */
     val strikes: Int = 0,
+    /** Loudness of the partial listened to at this very moment, in dB, unsmoothed: strings that differ make it swing. */
+    val levelDb: Double? = null,
 )
 
 /**
@@ -64,6 +66,7 @@ class FreeTuner(private val sampleRate: Int = 48_000) {
     private var readerPartial = 1
     private val fineCents = ArrayDeque<Double>()
     private var hopsSinceFine = 0
+    private var levelDb: Double? = null
 
     fun push(samples: FloatArray): Tuning {
         for (s in samples) {
@@ -160,9 +163,10 @@ class FreeTuner(private val sampleRate: Int = 48_000) {
     private fun readFine() {
         val r = reader ?: return
         val midi = note ?: return
-        hopsSinceFine++
+        hopsSinceFine++; levelDb = null
         val reading = r.push(hop) ?: return
         if (!reading.shown || stiffness.isEmpty()) return
+        levelDb = 10 * log10(reading.rawPower + 1e-20)
         val target = curve?.partialHz(midi, readerPartial)
             ?: (readerPartial * targetHz(midi) * StringMeasure.ratio(readerPartial, median(stiffness)))
         fineCents.addLast(Notes.centsOff(reading.hz, target)); if (fineCents.size > STEADY_HOPS) fineCents.removeFirst()
@@ -177,7 +181,7 @@ class FreeTuner(private val sampleRate: Int = 48_000) {
         state = when {
             fineNow -> {
                 val s = fineCents.sorted()
-                Tuning(midi, median(fineCents.takeLast(MIN_FINE * 2)), true, s.size == STEADY_HOPS && s[s.size - 3] - s[2] <= STEADY_CENTS, true, locked, strikes)
+                Tuning(midi, median(fineCents.takeLast(MIN_FINE * 2)), true, s.size == STEADY_HOPS && s[s.size - 3] - s[2] <= STEADY_CENTS, true, locked, strikes, levelDb)
             }
             roughHz.isNotEmpty() -> Tuning(midi, Notes.centsOff(median(roughHz), targetHz(midi)), topNote && topHz.size >= 3, false, true, locked, strikes)
             // something sounds, but not (yet) a note we know: what was read before stays, dimmed

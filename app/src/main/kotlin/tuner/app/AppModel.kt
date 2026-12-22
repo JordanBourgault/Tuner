@@ -14,7 +14,7 @@ import java.util.UUID
 enum class MicrophoneState { OFF, RAW, PROCESSED, FAILED }
 
 /** Where the user is. The learn wizard's steps are in the order they are walked. */
-enum class Place(val listens: Boolean = false) { HOME, FREE(true), DETAILS, LAYOUT, PITCH(true), SAMPLE(true), RESULT }
+enum class Place(val listens: Boolean = false) { HOME, FREE(true), DETAILS, LAYOUT, PITCH(true), SAMPLE(true), RESULT, TUNE_INTRO, TUNE(true), TUNE_END }
 
 data class AppState(
     val place: Place = Place.HOME,
@@ -35,6 +35,11 @@ data class AppState(
     val justSampled: Int? = null,
     /** Every string was already in when the wizard was opened. */
     val remeasuring: Boolean = false,
+    /** The string being tuned, and what is heard of it. */
+    val step: PlanStep? = null,
+    val string: StringView = StringView(),
+    /** A by-ear string checked by itself with the app instead. */
+    val alone: Boolean = false,
 )
 
 class AppModel(app: Application) : AndroidViewModel(app) {
@@ -48,6 +53,7 @@ class AppModel(app: Application) : AndroidViewModel(app) {
     private var tuner: FreeTuner? = null
     private var check: PitchCheck? = null
     private var sampler: StringSampler? = null
+    private var stringTuner: StringTuner? = null
 
     private val microphone: Microphone = Microphone(::hear) { stopListening(); _state.update { it.copy(microphone = MicrophoneState.FAILED) } }
 
@@ -62,6 +68,7 @@ class AppModel(app: Application) : AndroidViewModel(app) {
     /** Sound from the microphone goes to whoever is on screen. */
     fun hear(samples: FloatArray): Unit = synchronized(ears) {
         tuner?.let { t -> val now = t.push(samples); _state.update { it.copy(tuning = now) } }
+        stringTuner?.let { t -> val now = t.push(samples); if (now != _state.value.string) _state.update { it.copy(string = now) } }
         check?.let { c ->
             c.push(samples)
             if (c.heard.size != _state.value.heard.size) _state.update { it.copy(heard = c.heard) }
@@ -78,7 +85,7 @@ class AppModel(app: Application) : AndroidViewModel(app) {
     // ---- Going places ----
 
     private fun go(place: Place, change: (AppState) -> AppState = { it }) = synchronized(ears) {
-        tuner = null; check = null; sampler = null
+        tuner = null; check = null; sampler = null; stringTuner = null
         _state.update { change(it).copy(place = place) }
         val s = _state.value
         when (place) {
@@ -98,6 +105,7 @@ class AppModel(app: Application) : AndroidViewModel(app) {
             Place.LAYOUT -> go(Place.DETAILS)
             Place.PITCH -> go(Place.LAYOUT)
             Place.SAMPLE -> go(Place.PITCH)
+            Place.TUNE_END -> home()
             else -> home()
         }
         return true
@@ -159,7 +167,44 @@ class AppModel(app: Application) : AndroidViewModel(app) {
     }
     fun showResult() = go(Place.RESULT) { it.copy(curve = it.piano?.curve()) }
 
-    fun measureAgain(p: Piano) = go(Place.PITCH) { it.copy(piano = p, curve = null, remeasuring = true) }
+    /** New measurements move every target, so a tuning under way ends here. */
+    fun measureAgain(p: Piano) {
+        val ended = p.run?.let { r -> p.with(r.copy(endedAtMs = System.currentTimeMillis())).also(store::save) } ?: p
+        go(Place.PITCH) { it.copy(piano = ended, curve = null, remeasuring = true) }
+    }
+
+    // ---- The tuning wizard ----
+
+    /** Begin, or go on where it was left. */
+    fun tunePiano(p: Piano) {
+        _state.update { it.copy(piano = p, curve = p.curve()) }
+        val run = p.run ?: return go(Place.TUNE_INTRO)
+        goTo(run.resume(tuningPlan(p.layout)))
+    }
+    fun beginTuning() { keep { it.with(TuningRun(System.currentTimeMillis())) }; tunePiano(_state.value.piano!!) }
+
+    /** On to [step]; with none left, to the end. */
+    private fun goTo(step: PlanStep?) {
+        if (step == null) return go(Place.TUNE_END)
+        if (_state.value.place != Place.TUNE) go(Place.TUNE)
+        listenTo(step, false)
+    }
+    private fun listenTo(step: PlanStep, alone: Boolean) = synchronized(ears) {
+        stringTuner = StringTuner(step.midi, _state.value.curve!!).also { t -> _state.update { it.copy(step = step, alone = alone, string = t.view) } }
+    }
+    fun checkAlone(on: Boolean) = listenTo(_state.value.step!!, on)
+
+    /** Write down how this string ended and go to the next. */
+    fun stringDone(outcome: Outcome) {
+        val s = _state.value; val p = s.piano!!; val step = s.step!!; val plan = tuningPlan(p.layout)
+        val cents = s.string.tuning.cents.takeIf { outcome != Outcome.SKIPPED && (!step.byEar || s.alone) }
+        val run = p.run!!.with(step, outcome, cents, System.currentTimeMillis())
+        keep { it.with(run) }
+        goTo(run.next(plan, step))
+    }
+    fun previousString() { val plan = tuningPlan(_state.value.piano!!.layout); plan.getOrNull(plan.indexOf(_state.value.step) - 1)?.let(::goTo) }
+    fun jumpTo(midi: Int) = goTo(tuningPlan(_state.value.piano!!.layout).first { it.midi == midi })
+    fun endTuning() { keep { it.with(it.run!!.copy(endedAtMs = System.currentTimeMillis())) }; home() }
     fun seeCurve(p: Piano) = go(Place.RESULT) { it.copy(piano = p, curve = p.curve()) }
     fun delete(p: Piano) { store.delete(p.id); home() }
 

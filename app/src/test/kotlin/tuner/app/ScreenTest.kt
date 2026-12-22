@@ -58,12 +58,12 @@ class ScreenTest {
 
     @Test fun home() {
         var opened: Piano? = null; var deleted: Piano? = null
-        page("home") { HomeScreen(listOf(whole, half), {}, {}, { opened = it }, {}, {}, { deleted = it }) }
+        page("home") { HomeScreen(listOf(whole, half), {}, {}, { opened = it }, {}, {}, {}, { deleted = it }) }
         compose.onNodeWithText("4 of 9 strings measured. Tap to go on.").performClick(); assertEquals(half, opened)
         compose.onAllNodesWithText("Delete")[0].performClick(); assertEquals(null, deleted)
         compose.onAllNodesWithText("Delete").onLast().performClick(); assertEquals(whole, deleted)
     }
-    @Test fun homeEmpty() = page("home-empty") { HomeScreen(emptyList(), {}, {}, {}, {}, {}, {}) }
+    @Test fun homeEmpty() = page("home-empty") { HomeScreen(emptyList(), {}, {}, {}, {}, {}, {}, {}) }
     @Test fun details() { page("details") { DetailsScreen(Piano("c", ""), {}, {}) }; compose.onNodeWithText("Next").assertIsNotEnabled() }
     @Test fun layout() { page("layout") { LayoutScreen(whole, {}, {}) }; compose.onNodeWithText("Next").assertIsDisplayed() }
     @Test fun pitchAsk() { page("pitch-ask") { PitchScreen(AppState(Place.PITCH, piano = half, heard = listOf(Heard(29, -12.0))), {}, {}, {}, {}, {}) }; compose.onNodeWithText("E2").assertIsDisplayed() }
@@ -74,5 +74,22 @@ class ScreenTest {
     }
     @Test fun sample() { page("sample") { SampleScreen(AppState(Place.SAMPLE, piano = half, sampling = 60, samplingStep = StringSampler.Step.AGAIN, justSampled = 57), {}, {}, {}) }; compose.onNodeWithText("Mute two", substring = true).assertIsDisplayed() }
     @Test @Config(qualifiers = "w320dp-h480dp-hdpi") fun sampleSmall() { page("sample-small") { SampleScreen(AppState(Place.SAMPLE, piano = half, sampling = 60, samplingStep = StringSampler.Step.DIFFERENT), {}, {}, {}) }; compose.onNodeWithText("G6").performScrollTo().assertIsDisplayed() }
-    @Test fun result() { page("result") { ResultScreen(whole, whole.curve()!!, {}, {}) }; compose.onNodeWithText("Tune freely on this curve").assertIsDisplayed() }
+    @Test fun result() { page("result") { ResultScreen(whole, whole.curve()!!, {}, {}, {}) }; compose.onNodeWithText("Tune this piano").assertIsDisplayed() }
+
+    private val plan = tuningPlan(whole.layout)
+    private fun at(m: Int, s: Int) = plan.first { it.midi == m && it.string == s }
+    private var outcome: Outcome? = null; private var jumped = 0; private var alone: Boolean? = null
+    private val underWay = whole.with(plan.take(21).fold(TuningRun(0)) { r, s -> r.with(s, if (s.midi == 43) Outcome.SKIPPED else Outcome.TUNED, 0.0, 0) })
+    private fun tune(name: String, s: PlanStep, v: StringView, on: Boolean = false) = page(name) { TuneScreen(AppState(Place.TUNE, piano = underWay, curve = null, step = s, string = v, alone = on), { outcome = it }, {}, { jumped = it }, { alone = it }, {}) }
+    private fun heard(c: Double) = Tuning(48, c, fine = true, sounding = true, locked = true)
+
+    @Test fun tuneFlat() { tune("tune-flat", at(48, 1), StringView(heard(-7.4))); compose.onNodeWithText("Flat. Tighten.").assertIsDisplayed(); compose.onNodeWithText("Next").assertIsNotEnabled(); compose.onNodeWithText("Good enough").performClick(); assertEquals(Outcome.ACCEPTED, outcome) }
+    @Test fun tuneBlows() { tune("tune-blows", at(48, 1), StringView(heard(0.3), StringTuner.Phase.BLOWS, 1)); compose.onNodeWithText("Firm strikes: 1 of 2").assertIsDisplayed() }
+    @Test fun tuneReady() { tune("tune-ready", at(35, 1), StringView(heard(0.3), StringTuner.Phase.READY, 2)); compose.onNodeWithText("Next").performClick(); assertEquals(Outcome.TUNED, outcome) }
+    @Test fun tuneStuck() { tune("tune-stuck", at(48, 1), StringView(heard(-9.0), hint = StringTuner.Hint.STUCK)); compose.onNodeWithText("right pin", substring = true).assertIsDisplayed() }
+    @Test fun tuneByEar() { tune("tune-ear", at(48, 2), StringView(heard(1.0), beating = true)); compose.onNodeWithText("The app hears beating.").assertIsDisplayed(); compose.onNodeWithText("Check alone").performClick(); assertEquals(true, alone); compose.onNodeWithText("They sound as one").performClick(); assertEquals(Outcome.BY_EAR, outcome) }
+    @Test fun tuneKeys() { tune("tune-keys", at(48, 3), StringView()); compose.onNodeWithText("Keys").performClick(); compose.onNodeWithText("G2 –").assertExists(); compose.onNodeWithText("C5").performScrollTo().performClick(); assertEquals(72, jumped) }
+    @Test @Config(qualifiers = "w320dp-h480dp-hdpi") fun tuneSmall() { tune("tune-small", at(100, 1), StringView(heard(-9.0))); compose.onNodeWithText("Next").assertIsDisplayed(); compose.onNodeWithText("Keys").assertIsDisplayed(); compose.onNodeWithText("Flat. Tighten.").performScrollTo().assertIsDisplayed() }
+    @Test fun tuneIntro() { page("tune-intro") { TuneIntroScreen(whole.copy(pitchCheck = PitchCheck.NOTES.map { Heard(it, -22.0) })) {} }; compose.onNodeWithText("cannot guide a rough pass yet", substring = true).assertIsDisplayed() }
+    @Test fun tuneEnd() { page("tune-end") { TuneEndScreen(underWay, { jumped = it }, {}, {}) }; compose.onNodeWithText("G2").performClick(); assertEquals(43, jumped) }
 }

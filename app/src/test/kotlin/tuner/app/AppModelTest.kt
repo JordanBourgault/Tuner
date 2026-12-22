@@ -51,6 +51,29 @@ class AppModelTest {
         n.home(); assertTrue(z().pianos.single().learned); n.delete(z().pianos.single()); assertTrue(AppModel(app).state.value.pianos.isEmpty())
     }
 
+    private fun learned(id: String) = Piano(id, id, samples = Curve.SAMPLED.map { Sample(it, 1.0, 2e-4 * exp(0.05 * max(0, it - 45)), 0) }).also { PianoStore(java.io.File(app.filesDir, "pianos")).save(it) }
+
+    @Test fun tuningStopsAndGoesOnAndEnds() {
+        val m = AppModel(app); val s = { m.state.value }; val p = learned("t")
+        m.tunePiano(p); assertEquals(Place.TUNE_INTRO, s().place); m.beginTuning(); assertEquals(Place.TUNE, s().place); assertEquals(PlanStep(41, 1, 3), s().step)
+        val on = strike(41, s().curve!!.stretch(41), 2.8); m.hear(on); assertEquals(StringTuner.Phase.BLOWS, s().string.phase); m.hear(on); m.hear(on); assertEquals(StringTuner.Phase.READY, s().string.phase)
+        m.stringDone(Outcome.TUNED); assertEquals(PlanStep(41, 2, 3), s().step); assertEquals("a new string starts afresh", StringTuner.Phase.TUNE, s().string.phase)
+        assertEquals(0.0, s().piano!!.run!!.results.single().cents!!, 1.5)
+        m.checkAlone(true); assertTrue(s().alone); m.checkAlone(false); m.stringDone(Outcome.BY_EAR)
+
+        val n = AppModel(app); val z = { n.state.value }; val again = z().pianos.single(); assertEquals(2, again.run!!.results.size)
+        n.tunePiano(again); assertEquals(PlanStep(41, 3, 3), z().step); n.stringDone(Outcome.BY_EAR); assertEquals(PlanStep(42, 1, 3), z().step)
+        n.previousString(); assertEquals(PlanStep(41, 3, 3), z().step); n.jumpTo(42); n.stringDone(Outcome.SKIPPED); assertEquals(PlanStep(43, 1, 3), z().step)
+        var left = 400; while (z().place == Place.TUNE && left-- > 0) n.stringDone(Outcome.ACCEPTED)
+        assertEquals(Place.TUNE_END, z().place); n.jumpTo(42); repeat(3) { n.stringDone(Outcome.ACCEPTED) }; assertEquals(Place.TUNE_END, z().place)
+        n.endTuning(); assertEquals(Place.HOME, z().place); assertNull(z().pianos.single().run); assertEquals(1, z().pianos.single().runs.size)
+    }
+
+    @Test fun measuringAgainEndsTheTuningUnderWay() {
+        val m = AppModel(app); m.tunePiano(learned("r")); m.beginTuning(); m.stringDone(Outcome.ACCEPTED); m.measureAgain(m.state.value.piano!!)
+        val p = AppModel(app).state.value.pianos.single(); assertNull(p.run); assertEquals(1, p.runs.single().results.size)
+    }
+
     @Test fun backWalksTheWizardAndStopsAtHome() {
         val m = AppModel(app); m.addPiano(); assertTrue(m.back()); assertEquals(Place.HOME, m.state.value.place); assertFalse(m.back())
         assertTrue("nothing saved before it has a name", AppModel(app).state.value.pianos.isEmpty())

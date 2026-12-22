@@ -32,6 +32,8 @@ data class Piano(
     val pitchCheck: List<Heard> = emptyList(),
     val samples: List<Sample> = emptyList(),
     val createdAtMs: Long = 0,
+    /** Every tuning, the latest last. */
+    val runs: List<TuningRun> = emptyList(),
     /** The shape of this file, for later versions of the app. */
     val format: Int = 1,
 ) {
@@ -40,6 +42,10 @@ data class Piano(
 
     /** Worked out afresh from the measurements, never stored. Null until all are in. */
     fun curve(): Curve? = if (learned) Curve(a4Hz, samples.associate { it.midi to it.stiffness }) else null
+    /** The tuning under way, if any. */
+    val run: TuningRun? get() = runs.lastOrNull()?.takeIf { it.endedAtMs == null }
+    /** With [r] in place of the tuning under way, or as a new one. */
+    fun with(r: TuningRun) = copy(runs = (if (run != null) runs.dropLast(1) else runs) + r)
     fun with(s: Sample) = copy(samples = (samples.filter { it.midi != s.midi } + s).sortedBy { it.midi })
 }
 

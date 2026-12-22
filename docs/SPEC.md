@@ -84,12 +84,17 @@ Steps for a 3-string note, with one wedge (confirm this pattern at the piano):
 2-string notes use the same idea; 1-string notes need no mute.
 
 **Next**
+- As built: from C6 up two strikes must agree instead of one steady reading, and from C7 the tolerance is 3 c.
+- As built: strikes are counted, but how firm they are is not checked.
+- As built: "no beating" is only said after about two seconds of ring without movement, because strings 1-2 c apart stand still
+  for more than a second between beats. Fast beats are heard as swings in loudness. In simulated pairs, 1-18 c apart is
+  heard almost everywhere; from about 25-35 c apart the app may say nothing, and once (F2, 50 c) it wrongly said "no beating".
 - App-tuned string: lights up when the reading is steady within tolerance (default 1.5 c) *after* firm test blows.
   The app asks for the blows, then reads again.
 - By-ear string: the user confirms. "Check this string" reads it alone, with the others muted.
 - Always available: back, skip (listed at the end), redo, jump to a note.
 
-**Wrong-pin guard:** if the pitch doesn't move while the user is turning, or another note moves,
+**Wrong-pin guard:** if five strikes in a row read the same while still off (the app cannot feel the lever turn),
 say "Stop: check the lever is on the right pin". This is the main way strings get broken.
 
 **Rough pass (pitch raise):** overshoot by a share of each note's flatness: middle 25 %, treble 30 %, bass 10 %,
@@ -141,7 +146,7 @@ The live reading is pointed at the string and not at its target, so it is fine a
 
 - [x] Step 1, free tuning: works on the phone at the piano
 - [x] Step 2, learn wizard and saving: built, tested with simulated strings. Not yet tried at the piano.
-- [ ] Step 3, tune wizard, fine pass
-- [ ] Step 4, rough pass and wrong-pin guard
+- [x] Step 3, tune wizard, fine pass, with a first wrong-pin guard: built, tested with simulated strings. Not yet tried at the piano.
+- [ ] Step 4, rough pass
 
 Build: `JAVA_HOME=~/.local/opt/jdk-21 ./gradlew :engine:test :core:test :app:testDebugUnitTest :app:assembleDebug`

@@ -13,17 +13,21 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import tuner.Curve
 import tuner.Piano
+import tuner.tuningPlan
 import java.util.Locale
 
 @Composable
 fun App(state: AppState, model: AppModel) = when (state.place) {
-    Place.HOME -> HomeScreen(state.pianos, model::addPiano, { model.freeTuning() }, { if (it.learned) model.freeTuning(it) else model.continueLearning(it) }, model::seeCurve, model::measureAgain, model::delete)
+    Place.HOME -> HomeScreen(state.pianos, model::addPiano, { model.freeTuning() }, { if (it.learned) model.tunePiano(it) else model.continueLearning(it) }, { model.freeTuning(it) }, model::seeCurve, model::measureAgain, model::delete)
     Place.FREE -> FreeTuningScreen(state, model::setA4, model::toggleLock, model::step, model::listen)
     Place.DETAILS -> DetailsScreen(state.piano!!, model::editPiano, model::detailsDone)
     Place.LAYOUT -> LayoutScreen(state.piano!!, model::editPiano, model::layoutDone)
     Place.PITCH -> PitchScreen(state, model::skipKey, model::restartCheck, model::useA4, model::pitchDone, model::listen)
     Place.SAMPLE -> SampleScreen(state, model::aim, model::showResult, model::listen)
-    Place.RESULT -> ResultScreen(state.piano!!, state.curve!!, { model.freeTuning(state.piano) }, model::home)
+    Place.RESULT -> ResultScreen(state.piano!!, state.curve!!, { model.tunePiano(state.piano) }, { model.freeTuning(state.piano) }, model::home)
+    Place.TUNE_INTRO -> TuneIntroScreen(state.piano!!, model::beginTuning)
+    Place.TUNE -> TuneScreen(state, model::stringDone, model::previousString, model::jumpTo, model::checkAlone, model::listen)
+    Place.TUNE_END -> TuneEndScreen(state.piano!!, model::jumpTo, model::endTuning, model::home)
 }
 
 /** A page that scrolls when it must, with what to do next at the foot. */
@@ -31,7 +35,7 @@ fun App(state: AppState, model: AppModel) = when (state.place) {
 internal fun Page(title: String, foot: @Composable ColumnScope.() -> Unit = {}, body: @Composable ColumnScope.() -> Unit) = Box(Modifier.fillMaxSize(), Alignment.TopCenter) {
     Column(Modifier.widthIn(max = 560.dp).fillMaxSize().safeDrawingPadding().padding(24.dp)) {
         Column(Modifier.weight(1f).verticalScroll(rememberScrollState()), Arrangement.spacedBy(16.dp)) {
-            Text(title, style = MaterialTheme.typography.headlineMedium)
+            if (title.isNotEmpty()) Text(title, style = MaterialTheme.typography.headlineMedium)
             body()
         }
         Column(Modifier.fillMaxWidth().padding(top = 16.dp), Arrangement.spacedBy(8.dp), Alignment.CenterHorizontally, foot)
@@ -47,8 +51,9 @@ internal fun BigButton(text: String, enabled: Boolean = true, onClick: () -> Uni
 
 internal fun hz(v: Double) = String.format(Locale.US, "%.1f Hz", v)
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
-fun HomeScreen(pianos: List<Piano>, onAdd: () -> Unit, onFree: () -> Unit, onOpen: (Piano) -> Unit, onCurve: (Piano) -> Unit, onAgain: (Piano) -> Unit, onDelete: (Piano) -> Unit) {
+fun HomeScreen(pianos: List<Piano>, onAdd: () -> Unit, onFree: () -> Unit, onOpen: (Piano) -> Unit, onFreeWith: (Piano) -> Unit, onCurve: (Piano) -> Unit, onAgain: (Piano) -> Unit, onDelete: (Piano) -> Unit) {
     var deleting by remember { mutableStateOf<Piano?>(null) }
     var again by remember { mutableStateOf<Piano?>(null) }
     Page("Your pianos", {
@@ -60,17 +65,18 @@ fun HomeScreen(pianos: List<Piano>, onAdd: () -> Unit, onFree: () -> Unit, onOpe
             OutlinedCard(Modifier.fillMaxWidth()) {
                 Column(Modifier.fillMaxWidth().clickable { onOpen(p) }.padding(16.dp)) {
                     Text(p.name, style = MaterialTheme.typography.titleLarge, maxLines = 2, overflow = TextOverflow.Ellipsis)
-                    Quiet(if (p.learned) "A4 = ${hz(p.a4Hz)}. Tap to tune freely on its curve." else "${Curve.SAMPLED.size - p.missing.size} of ${Curve.SAMPLED.size} strings measured. Tap to go on.")
+                    val run = p.run
+                    Quiet(if (p.learned) "A4 = ${hz(p.a4Hz)}. " + (if (run != null) "${run.keysDone(tuningPlan(p.layout)).size} of 88 keys tuned. Tap to go on." else "Tap to tune it.") else "${Curve.SAMPLED.size - p.missing.size} of ${Curve.SAMPLED.size} strings measured. Tap to go on.")
                 }
-                Row(Modifier.padding(horizontal = 4.dp)) {
-                    if (p.learned) { TextButton({ onCurve(p) }) { Text("Curve") }; TextButton({ again = p }) { Text("Measure again") } }
+                FlowRow(Modifier.padding(horizontal = 4.dp)) {
+                    if (p.learned) { TextButton({ onFreeWith(p) }) { Text("Free tuning") }; TextButton({ onCurve(p) }) { Text("Curve") }; TextButton({ again = p }) { Text("Measure again") } }
                     TextButton({ deleting = p }) { Text("Delete") }
                 }
             }
         }
     }
     deleting?.let { p -> Ask("Delete ${p.name}?", "Its measurements are lost.", "Delete", { deleting = null }) { deleting = null; onDelete(p) } }
-    again?.let { p -> Ask("Measure ${p.name} again?", "Each string you measure replaces the old one. The rest stay as they are.", "Measure", { again = null }) { again = null; onAgain(p) } }
+    again?.let { p -> Ask("Measure ${p.name} again?", "Each string you measure replaces the old one. The rest stay as they are." + if (p.run != null) " The tuning under way ends, because its targets may move." else "", "Measure", { again = null }) { again = null; onAgain(p) } }
 }
 
 @Composable
