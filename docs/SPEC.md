@@ -150,6 +150,11 @@ The live reading is pointed at the string and not at its target, so it is fine a
 - [x] Step 1, free tuning: works on the phone at the piano
 - [x] Step 2, learn wizard and saving: built, tested with simulated strings. Not yet tried at the piano.
 - [x] Step 3, tune wizard, fine pass, with a first wrong-pin guard: built, tested with simulated strings. Not yet tried at the piano.
+- [x] Debug recording and replay: used for one session of 10 minutes (A#2, C4, A6; 22 Dec 2026). The replay gives what the phone showed.
+- [x] Soft notes: the room level no longer creeps up under a ringing note, clicks no longer wipe a reading, and the last strike's answer
+  is dropped after half a second. On that session second and third strings are shown about twice as long as before.
+- [x] A string that beats by itself (A6 left, 2.5 c) is learned while it sounds alone and set aside. A third string sounding gives a
+  warning and no direction. Not yet tried live.
 - [ ] Step 4, rough pass
 
 Build: `JAVA_HOME=~/.local/opt/jdk-21 ./gradlew :engine:test :core:test :app:testDebugUnitTest :app:assembleDebug`

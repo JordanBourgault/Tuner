@@ -1,8 +1,10 @@
 package tuner
 
+import kotlinx.serialization.Serializable
 import kotlin.math.abs
 
 /** What the wizard shows for the string at hand. */
+@Serializable
 data class StringView(
     val tuning: Tuning = Tuning(),
     val phase: StringTuner.Phase = StringTuner.Phase.TUNE,
@@ -14,6 +16,8 @@ data class StringView(
     val unison: Unison? = null,
     /** The same at the end of the strikes before this one, latest last, + is sharp; only where the side was known. */
     val trail: List<Double> = emptyList(),
+    /** [unison] is still that of the strike before. */
+    val unisonOld: Boolean = false,
 )
 
 /**
@@ -23,7 +27,7 @@ data class StringView(
  * [byEar]: the string sounds with those tuned before it and is only listened to, never judged. [reference] is where the
  * first string of the key was read, in cents from the curve; with it the app can tell which way to turn.
  */
-class StringTuner(val midi: Int, curve: Curve, private val byEar: Boolean = false, reference: Double? = null) {
+class StringTuner(val midi: Int, curve: Curve, private val byEar: Boolean = false, reference: Double? = null, ownBeat: Double? = null) {
     enum class Phase { TUNE, BLOWS, READY }
     enum class Hint { MOVED, STUCK, TOO_SHARP, NOT_HEARD }
 
@@ -31,11 +35,27 @@ class StringTuner(val midi: Int, curve: Curve, private val byEar: Boolean = fals
     /** The first moments after a strike wander by themselves, longer in the bass. */
     private val settling = if (midi < 60) 35 else 20
     private val tuner = FreeTuner().apply { this.curve = curve; lockedMidi = midi }
+    val aboveRoomDb get() = tuner.aboveRoomDb
     var view = StringView(tuner.state)
         private set
 
-    private val pair = reference?.takeIf { byEar }?.let { UnisonReader(midi, curve, it) }
+    private val pair = reference?.takeIf { byEar }?.let { UnisonReader(midi, curve, it, ownBeat) }
+    /** A string sounding alone is listened to for a beat of its own. */
+    private val solo = if (byEar) null else UnisonReader(midi, curve, 0.0)
+    internal val heardAlone get() = solos.map { "%.1f:%s".format(it.main, it.second?.let { s -> "%.1f".format(s) }) }
+    private val solos = ArrayList<UnisonReader.Solo>()
+    /** Where its own second pitch lies, in cents from the main one. Only strikes at the pitch it stands at now count, and most must agree. */
+    val ownBeat: Double? get() {
+        val all = solos + listOfNotNull(solo?.solo()); val now = all.lastOrNull() ?: return null
+        val here = all.filter { abs(it.main - now.main) < 1.5 }.takeLast(6); val heard = here.mapNotNull { it.second }.sorted()
+        if (heard.size < 2 || heard.size * 2 <= here.size) return null
+        val middle = heard[heard.size / 2]
+        return middle.takeIf { heard.count { abs(it - middle) < 0.7 } * 2 > here.size }
+    }
     private var hops = 0
+    private var hopsSince = 0
+    /** [StringView.unison] is of this strike. */
+    private var fresh = false
     private var strike = 0
     private var heard = false
     private val now = ArrayList<Double>()
@@ -53,13 +73,17 @@ class StringTuner(val midi: Int, curve: Curve, private val byEar: Boolean = fals
 
     private fun hear(part: FloatArray) {
         val t = tuner.push(part)
+        pair?.push(part); solo?.push(part)
         if (t.strikes != strike) {
             if (now.size >= READINGS) before += median(now) // too short to read: a thump, or damped at once
             strike = t.strikes; now.clear(); loudness.clear(); heard = false; unheard++
-            pair?.struck()
-            view.unison?.let { u -> if (u.side != 0) view = view.copy(trail = (view.trail + u.side * u.apart).takeLast(TRAIL)) }
+            pair?.struck(tuner.samplesSinceStrike)
+            solo?.let { s -> if (hopsSince > SOLO_RING) s.solo()?.let { solos += it }; s.struck(tuner.samplesSinceStrike) }
+            hopsSince = 0
+            if (fresh) view.unison?.let { u -> if (u.side != 0) view = view.copy(trail = (view.trail + u.side * u.apart).takeLast(TRAIL)) }
+            fresh = false
         }
-        pair?.push(part)
+        hopsSince++
         val cents = t.cents
         if (!t.sounding || cents == null) {
             view = view.copy(tuning = t, hint = if (unheard > PATIENCE) Hint.NOT_HEARD else view.hint)
@@ -70,10 +94,10 @@ class StringTuner(val midi: Int, curve: Curve, private val byEar: Boolean = fals
         if (t.fine) now += cents
         t.levelDb?.let { loudness += it }
 
-        val beats = beating() ?: view.beating.takeIf { now.size < settling }
+        val beat = beating() ?: view.beating.takeIf { now.size < settling }
         if (byEar) {
-            val unison = if (pair != null && hops++ % UNISON_EVERY == 0) pair.read() ?: view.unison.takeIf { now.size < settling + FORGET } else view.unison
-            view = view.copy(tuning = t, hint = hint, beating = beats, unison = unison)
+            val unison = if (pair != null && hops++ % UNISON_EVERY == 0) (pair.read()?.also { fresh = true } ?: view.unison.takeIf { fresh || hopsSince < FORGET }) else view.unison
+            view = view.copy(tuning = t, hint = hint, beating = beat, unison = unison, unisonOld = unison != null && !fresh)
             return
         }
         val inTune = abs(cents) <= tolerance
@@ -91,7 +115,7 @@ class StringTuner(val midi: Int, curve: Curve, private val byEar: Boolean = fals
             hint == Hint.MOVED && !(t.fine && inTune) -> Hint.MOVED
             else -> null
         }
-        view = StringView(t, phase, blows, hint, beats)
+        view = StringView(t, phase, blows, hint, beat)
     }
 
     /**
@@ -138,11 +162,12 @@ class StringTuner(val midi: Int, curve: Curve, private val byEar: Boolean = fals
         private const val SHORT = 84
         private const val TOP = 96
         private const val READINGS = 3
-        /** Five looks a second. */
-        private const val UNISON_EVERY = 10
+        /** Three looks a second: each costs the phone some work. */
+        private const val UNISON_EVERY = 14
         private const val TRAIL = 3
-        /** The last strike's answer stands this much longer when the new one gives none: under a second. */
-        private const val FORGET = 20
+        private const val SOLO_RING = 50
+        /** The last strike's answer stands this long while the new one is worked out: half a second. */
+        private const val FORGET = 26
         private const val PATIENCE = 6
         private const val STUCK_STRIKES = 5
         private const val STUCK_CENTS = 0.8

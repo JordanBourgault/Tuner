@@ -20,3 +20,13 @@ Build with JDK 21 and the Android SDK (platform 37):
     ./gradlew :engine:test :core:test :app:testDebugUnitTest :app:assembleDebug
 
 A few tests replay a private recording and are skipped without it.
+
+## Debug recording
+
+Debug builds have a "Debug recording" switch on the home screen. While it is on, everything the microphone hears while the
+app listens is kept on the phone together with what was shown, and two buttons mark moments that were not right.
+
+- `tools/pull-takes.sh` copies the recordings from a phone connected over adb into `takes/`, which git ignores.
+- `./gradlew :core:replay -Ptake=takes/<name>` plays one through the code as it is now and prints, strike by strike, what
+  was shown at the piano beside what would be shown today.
+- `./gradlew -q :core:track -Ptake=takes/<name>` gives the same as a table, one line for every 21 ms.

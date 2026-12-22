@@ -112,6 +112,44 @@ class TuneTest {
         println("PIANO matched: side named $named of $all $seen"); assertEquals(emptyList(), wrong.toList()); assertTrue(named > all * 0.6, "$named of $all")
     }
 
+    private fun mixed(vararg x: Pair<FloatArray, Float>) = FloatArray(x.minOf { it.first.size }) { i -> x.sumOf { (a, g) -> (a[i] * g).toDouble() }.toFloat() }
+
+    @Test fun aFadingNoteStaysOnScreen() {
+        for (m in listOf(41, 60, 72)) { // 25 dB softer than the other tests, over a steady room
+            val r = java.util.Random(1); val x = struck(m, 0.0, 6.0); val y = FloatArray(x.size) { x[it] * 0.06f + (0.0001 * r.nextGaussian()).toFloat() }
+            val t = StringTuner(m, curve); var shown = 0
+            for (i in 0 until y.size - 1024 step 1024) if (t.push(y.copyOfRange(i, i + 1024)).tuning.let { it.sounding && it.cents != null }) shown++
+            assertTrue(shown * 1024.0 / SR > 3.5, "$m shown for ${shown * 1024.0 / SR} s")
+        }
+    }
+
+    @Test fun aCreakOfTheLeverDoesNotWipeTheReading() {
+        val t = StringTuner(60, curve); val x = struck(60, 3.0, 4.0); val r = java.util.Random(2)
+        for (i in 0 until SR / 50) x[3 * SR + i] += (0.25 * r.nextGaussian() * exp(-i / 200.0)).toFloat() // a click well over the fading string
+        for (i in 0 until x.size - 1024 step 1024) { val v = t.push(x.copyOfRange(i, i + 1024)); if (i > SR) { assertEquals(3.0, v.tuning.cents!!, 1.0); assertTrue(v.tuning.sounding) } }
+        assertEquals(1, t.view.tuning.strikes)
+    }
+
+    @Test fun aStrikeWithNoAnswerDoesNotKeepTheOldOne() {
+        val t = StringTuner(60, curve, true, 0.0); t.hear(two(60, 0.0, -9.0)); assertEquals(-1, t.view.unison!!.side); assertFalse(t.view.unisonOld)
+        val r = java.util.Random(3); t.hear(FloatArray(SR * 2) { if (it < SR / 2) 0f else (0.05 * r.nextGaussian() * exp(-(it - SR / 2) / 40000.0)).toFloat() }) // a clatter
+        assertTrue(t.view.unison == null || !t.view.tuning.sounding || t.view.unisonOld)
+    }
+
+    @Test fun aThirdStringIsNoticedAndNoSideIsNamed() {
+        val u = StringTuner(72, curve, true, 0.0).hear(mixed(struck(72, 0.0) to .4f, struck(72, 8.0) to .3f, struck(72, -15.0) to .3f)).unison!!
+        assertTrue(u.another); assertEquals(0, u.side); assertFalse(u.together)
+        for (d in listOf(-15.0, -5.0, 5.0, 15.0)) assertFalse(StringTuner(72, curve, true, 0.0).hear(two(72, 0.0, d)).unison!!.another, "$d")
+    }
+
+    @Test fun aStringThatBeatsByItselfIsLearnedAndSetAside() {
+        fun first() = mixed(struck(84, 0.0) to .6f, struck(84, -2.5) to .3f)
+        val alone = StringTuner(84, curve); repeat(4) { alone.hear(first()) }; assertEquals(-2.5, alone.ownBeat!!, 0.5)
+        val plain = StringTuner(84, curve); repeat(4) { plain.hear(struck(84, 0.0)) }; assertNull(plain.ownBeat)
+        val u = StringTuner(84, curve, true, 0.0, -2.5).hear(mixed(first() to .5f, struck(84, -6.0) to .2f)).unison!!
+        assertEquals(-1, u.side); assertEquals(6.0, u.apart, 0.8)
+    }
+
     @Test fun matchingIsFollowedFromStrikeToStrikeAndNeverJudged() {
         val t = StringTuner(60, curve, true, 0.0); for (d in listOf(-40.0, -12.0, -5.0)) t.hear(two(60, 0.0, d))
         assertEquals(2, t.view.trail.size); assertEquals(-12.0, t.view.trail.last(), 1.0); assertEquals(null, t.view.hint); assertEquals(Phase.TUNE, t.view.phase)

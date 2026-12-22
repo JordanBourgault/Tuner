@@ -6,6 +6,7 @@ import kotlinx.serialization.Serializable
 enum class Wedge { NONE, BETWEEN_CENTRE_AND_RIGHT, RIGHT_OF_KEY }
 
 /** One string to tune: number [string] of the key's [strings], counted from the left. */
+@Serializable
 data class PlanStep(val midi: Int, val string: Int, val strings: Int) {
     /** The first string of a key is tuned to the app, the others to the first, by ear. */
     val byEar get() = string > 1
@@ -25,7 +26,9 @@ fun tuningPlan(layout: StringLayout): List<PlanStep> =
 /** TUNED: the app saw it settle. BY_EAR: the user says so. ACCEPTED: left as it was, on the user's word. */
 @Serializable enum class Outcome { TUNED, BY_EAR, ACCEPTED, SKIPPED }
 
-@Serializable data class StringResult(val midi: Int, val string: Int, val outcome: Outcome, val cents: Double? = null, val atMs: Long = 0)
+@Serializable data class StringResult(val midi: Int, val string: Int, val outcome: Outcome, val cents: Double? = null, val atMs: Long = 0,
+    /** Where the string's own second pitch lies, if it beats by itself. */
+    val ownBeat: Double? = null)
 
 /** One tuning of the whole piano, over as many days as it takes. The latest result is last. */
 @Serializable
@@ -36,10 +39,10 @@ data class TuningRun(val startedAtMs: Long, val results: List<StringResult> = em
      * Writes down what became of [step]. The other strings of the key hang on the first: tuned anew, they must be
      * matched to it again; skipped, there is nothing to match them to.
      */
-    fun with(step: PlanStep, outcome: Outcome, cents: Double?, atMs: Long): TuningRun {
+    fun with(step: PlanStep, outcome: Outcome, cents: Double?, atMs: Long, ownBeat: Double? = null): TuningRun {
         val kept = results.filterNot { it.midi == step.midi && (it.string == step.string || step.string == 1) }
         val skipped = if (outcome == Outcome.SKIPPED && step.string == 1) (2..step.strings).map { StringResult(step.midi, it, Outcome.SKIPPED, null, atMs) } else emptyList()
-        return copy(results = kept + skipped + StringResult(step.midi, step.string, outcome, cents, atMs))
+        return copy(results = kept + skipped + StringResult(step.midi, step.string, outcome, cents, atMs, ownBeat))
     }
 
     /** The next string nobody has dealt with: onwards from [after], then whatever was passed over. Null when there is none. */

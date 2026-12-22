@@ -8,3 +8,6 @@ local.properties
 # Home recordings: this repository is public
 /piano.aac
 /core/src/test/resources/*.wav
+
+# Debug recordings from the phone
+/takes/

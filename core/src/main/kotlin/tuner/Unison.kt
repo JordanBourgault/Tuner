@@ -1,13 +1,19 @@
 package tuner
 
 import at.clavierhaus.claviertuner.measure.PartialMap
+import kotlinx.serialization.Serializable
 import kotlin.math.*
 
 /**
  * Where a string stands against the one it is matched to, both sounding.
  * [apart] in cents, never negative. [side]: +1 the string is sharp, -1 flat, 0 when that cannot be told.
  */
-data class Unison(val apart: Double, val side: Int, val beatsPerSecond: Double) {
+@Serializable
+data class Unison(
+    val apart: Double, val side: Int, val beatsPerSecond: Double,
+    /** One more string sounds, well away from both: a wedge that leaks, or the wrong string being turned. */
+    val another: Boolean = false,
+) {
     /** As close as this can tell; slower beats show in [StringView.beating]. */
     val together get() = side == 0 && apart < TOGETHER_CENTS
     companion object { const val TOGETHER_CENTS = 1.1 }
@@ -17,9 +23,10 @@ data class Unison(val apart: Double, val side: Int, val beatsPerSecond: Double) 
  * Tells which way to turn a string that beats against its neighbour. The beat alone cannot: 3 cents flat and 3 cents
  * sharp beat alike. But the first string of the key has just been read by itself, [reference] cents from the curve. So the
  * two pitches in the sound are found, the one nearer that reading is the first string, and the other one is this string.
+ * Some strings beat by themselves: [ownBeat] is where the first string's second pitch lies, in cents from its main one.
  * When both are about as near, or the other way round explains the sound almost as well, no side is named.
  */
-class UnisonReader(midi: Int, curve: Curve, reference: Double, private val sampleRate: Int = 48_000) {
+class UnisonReader(midi: Int, curve: Curve, reference: Double, private val ownBeat: Double? = null, private val sampleRate: Int = 48_000) {
     private val partial = PartialMap.listening(midi)
     private val at = curve.partialHz(midi, partial) * 2.0.pow(reference / 1200)
     private val centHz = at * ln(2.0) / 1200
@@ -35,10 +42,15 @@ class UnisonReader(midi: Int, curve: Curve, reference: Double, private val sampl
     private val raw = FloatArray(window.size)
     private var rawAt = 0
     private var count = 0L
-    private val re = ArrayList<Double>(); private val im = ArrayList<Double>()
+    internal val re = ArrayList<Double>(); private val im = ArrayList<Double>()
 
-    /** A new strike: what rang before says nothing about it. */
-    fun struck() { re.clear(); im.clear(); wait = window.size + (SETTLE_S * sampleRate).toInt() }
+    /** A new strike, [samplesAgo]: what rang before says nothing about it. */
+    fun struck(samplesAgo: Int = 0) {
+        val since = samplesAgo - window.size - (SETTLE_S * sampleRate).toInt()
+        wait = maxOf(0, -since)
+        val keep = minOf(re.size, maxOf(0, since / stride))
+        re.subList(0, re.size - keep).clear(); im.subList(0, im.size - keep).clear()
+    }
     private var wait = 0
 
     fun push(samples: FloatArray) {
@@ -56,9 +68,78 @@ class UnisonReader(midi: Int, curve: Curve, reference: Double, private val sampl
 
     /** The longest stretch that makes sense: while the lever is turning only the last moment does. */
     fun read(): Unison? {
-        for (n in listOf(re.size, SHORT_WINDOW * quick)) if (n in SHORTEST * quick..re.size) explain(re.size - n, n)?.let { return it }
+        for (n in listOf(re.size, SHORT_WINDOW * quick)) if (n in SHORTEST * quick..re.size) {
+            val two = explain(re.size - n, n); val all = pitches(re.size - n, n) ?: return two
+            val told = sorted(all) ?: two ?: continue
+            // which string the lever is on cannot be known then, so no side; and the first moments of a strike prove nothing
+            return if (!told.another) told else if (n >= SHORT_WINDOW * quick) told.copy(side = 0) else null
+        }
         return null
     }
+
+    /** One pitch in the sound, in cents from the reference, and its strength. */
+    data class Pitch(val cents: Double, val db: Double)
+
+    /** Tells the strings apart when more than two pitches sound; null when that does not help. */
+    private fun sorted(all: List<Pitch>): Unison? {
+        val first = all.filter { abs(it.cents) <= SLIP_CENTS }.maxByOrNull { it.db - 2 * abs(it.cents) } ?: return null
+        val own = ownBeat?.let { o -> all.filter { it !== first && abs(it.cents - first.cents - o) < OWN_BEAT_WITHIN }.maxByOrNull { it.db } }
+        val rest = all.filter { it !== first && it !== own }.sortedByDescending { it.db }
+        // close to a string that beats by itself, what is left of its own sound is easily taken for the other string
+        val other = (if (ownBeat != null) rest.firstOrNull { abs(it.cents - first.cents) > abs(ownBeat) + OWN_BEAT_WITHIN } else null) ?: rest.firstOrNull() ?: return if (own != null) Unison(0.0, 0, 0.0) else null
+        // a string's own two pitches lie close together; what is well away from both strings is a third one
+        val another = rest.any { abs(it.cents - other.cents) > THIRD_CENTS && abs(it.cents - first.cents) > THIRD_CENTS && it.db > other.db - THIRD_DB } && abs(other.cents - first.cents) > THIRD_CENTS
+        if (own == null && !another) return null // two pitches at most, or too tangled: the closer look at two decides
+        val off = other.cents - first.cents
+        return Unison(abs(off), if (abs(off) > 1.2) sign(off).toInt() else 0, abs(off) * centHz, another)
+    }
+
+    /** A string sounding alone: its main pitch, and where its second one lies from there, null when it has none. */
+    data class Solo(val main: Double, val second: Double?)
+    fun solo(): Solo? {
+        if (re.size < OWN_BEAT_RING * quick) return null
+        val all = pitches(0, re.size, SOLO_QUIETEST_DB, SOLO_NEXT) ?: return null; val main = all.maxBy { it.db }
+        return all.filter { abs(it.cents - main.cents) in 1.5..4.0 }.maxByOrNull { it.db }.let { Solo(main.cents, it?.run { cents - main.cents }) }
+    }
+
+    /** Every pitch in the sound, up to [MOST_PITCHES], found one after the other and each moved to where it fits best beside the rest. */
+    internal fun pitches(from: Int, n: Int, quietest: Double = QUIETEST_DB, next: Double = NEXT_PITCH): List<Pitch>? {
+        val rate = sampleRate / stride.toDouble(); val seconds = n / rate
+        val x = DoubleArray(n) { re[from + it] }; val y = DoubleArray(n) { im[from + it] }
+        val energy = (0 until n).sumOf { x[it] * x[it] + y[it] * y[it] }
+        val early = (0 until n / 2).sumOf { x[it] * x[it] + y[it] * y[it] }
+        val decay = (ln(early / (energy - early + 1e-30)) / seconds).coerceIn(0.1, 12.0)
+        val step = minOf(0.25 * centHz, 1 / (8 * seconds)).coerceAtLeast(reach / GRID); val half = ceil(reach / step).toInt()
+        val fade = DoubleArray(n) { exp(-decay * it / rate) }
+        val cr = DoubleArray(2 * half + 1); val ci = DoubleArray(2 * half + 1); val gr = DoubleArray(2 * half + 1); val gi = DoubleArray(2 * half + 1)
+        for (j in cr.indices) turn((j - half) * step / rate, n) { t, c, s -> val u = x[t] * fade[t]; val v = y[t] * fade[t]; cr[j] += u * c + v * s; ci[j] += v * c - u * s }
+        for (j in gr.indices) turn(j * step / rate, n) { t, c, s -> val f = fade[t] * fade[t]; gr[j] += f * c; gi[j] += f * s }
+        val g0 = gr[0]; val near = maxOf(1.0, OWN_LINE / (seconds * step)).toInt()
+        val at = ArrayList<Int>(); val ar = ArrayList<Double>(); val ai = ArrayList<Double>()
+        /** What is left of the sound at grid point [j] once every pitch but [but] is taken out, as (re, im). */
+        fun left(j: Int, but: Int): Double {
+            var a = cr[j]; var b = ci[j]
+            for (l in at.indices) if (l != but) { val d = at[l] - j; val hr = gr[abs(d)]; val hi = if (d >= 0) gi[d] else -gi[-d]; a -= ar[l] * hr - ai[l] * hi; b -= ar[l] * hi + ai[l] * hr }
+            leftRe = a; leftIm = b; return a * a + b * b
+        }
+        fun place(l: Int): Double {
+            var most = 0.0; var where = -1
+            for (j in cr.indices) if (at.indices.none { it != l && abs(at[it] - j) < near }) { val e = left(j, l); if (e > most) { most = e; where = j } }
+            if (where < 0) return 0.0
+            left(where, l); at[l] = where; ar[l] = leftRe / g0; ai[l] = leftIm / g0
+            return most / g0
+        }
+        while (at.size < MOST_PITCHES) {
+            at += 0; ar += 0.0; ai += 0.0
+            val gain = place(at.lastIndex)
+            if (gain < next * energy) { at.removeAt(at.lastIndex); ar.removeAt(ar.lastIndex); ai.removeAt(ai.lastIndex); break }
+            repeat(4) { for (l in at.indices) place(l) }
+        }
+        if (at.isEmpty()) return null
+        val db = at.indices.map { 10 * log10(ar[it] * ar[it] + ai[it] * ai[it] + 1e-30) }; val top = db.max()
+        return at.indices.filter { db[it] > top - quietest }.map { Pitch((at[it] - half) * step / centHz, db[it] - top) }
+    }
+    private var leftRe = 0.0; private var leftIm = 0.0
 
     private fun explain(from: Int, n: Int): Unison? {
         val rate = sampleRate / stride.toDouble(); val seconds = n / rate
@@ -66,7 +147,7 @@ class UnisonReader(midi: Int, curve: Curve, reference: Double, private val sampl
         val energy = (0 until n).sumOf { x[it] * x[it] + y[it] * y[it] }
         val early = (0 until n / 2).sumOf { x[it] * x[it] + y[it] * y[it] }
         val decay = (ln(early / (energy - early + 1e-30)) / seconds).coerceIn(0.1, 12.0)
-        val step = minOf(0.25 * centHz, 1 / (8 * seconds)).coerceAtLeast(reach / 600)
+        val step = minOf(0.25 * centHz, 1 / (8 * seconds)).coerceAtLeast(reach / GRID)
         val half = ceil(reach / step).toInt(); val free = maxOf(1, (SLIP_CENTS * centHz / step).roundToInt()); val margin = maxOf(1, (slack * MARGIN * centHz / step).roundToInt()); val gap = maxOf(1, (0.5 * centHz / step).roundToInt())
 
         var alone = 0.0; var aloneAt = 0
@@ -135,6 +216,20 @@ class UnisonReader(midi: Int, curve: Curve, reference: Double, private val sampl
         const val UNEXPLAINED = 0.35
         const val ONE_PITCH = 0.05
         const val STAYS = 0.004
+        /** Steps from the middle to either end of the search: a sixth of a cent each. */
+        const val GRID = 300
+        const val MOST_PITCHES = 5
+        const val NEXT_PITCH = 0.03
+        const val QUIETEST_DB = 11.0
+        /** Pitches closer than this share of what the ring can tell apart are one. */
+        const val OWN_LINE = 0.8
+        const val OWN_BEAT_WITHIN = 0.9
+        const val SOLO_QUIETEST_DB = 16.0
+        const val SOLO_NEXT = 0.015
+        const val THIRD_CENTS = 4.0
+        const val THIRD_DB = 8.0
+        /** One second. */
+        const val OWN_BEAT_RING = 190
         const val CLEARLY = 1.6
     }
 }

@@ -17,8 +17,14 @@ import tuner.tuningPlan
 import java.util.Locale
 
 @Composable
-fun App(state: AppState, model: AppModel) = when (state.place) {
-    Place.HOME -> HomeScreen(state.pianos, model::addPiano, { model.freeTuning() }, { if (it.learned) model.tunePiano(it) else model.continueLearning(it) }, { model.freeTuning(it) }, model::seeCurve, model::measureAgain, model::delete)
+fun App(state: AppState, model: AppModel) = Column(Modifier.fillMaxSize()) {
+    state.recording?.let { RecordingBand(it, model::mark) }
+    Box(Modifier.weight(1f).then(if (state.recording != null) Modifier.consumeWindowInsets(WindowInsets.statusBars) else Modifier)) { Screen(state, model) }
+}
+
+@Composable
+private fun Screen(state: AppState, model: AppModel) = when (state.place) {
+    Place.HOME -> HomeScreen(state.pianos, model::addPiano, { model.freeTuning() }, { if (it.learned) model.tunePiano(it) else model.continueLearning(it) }, { model.freeTuning(it) }, model::seeCurve, model::measureAgain, model::delete) { if (state.canRecord) RecordingCard(state.recording != null, state.takes, model::record, model::deleteTakes) }
     Place.FREE -> FreeTuningScreen(state, model::setA4, model::toggleLock, model::step, model::listen)
     Place.DETAILS -> DetailsScreen(state.piano!!, model::editPiano, model::detailsDone)
     Place.LAYOUT -> LayoutScreen(state.piano!!, model::editPiano, model::layoutDone)
@@ -53,7 +59,7 @@ internal fun hz(v: Double) = String.format(Locale.US, "%.1f Hz", v)
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-fun HomeScreen(pianos: List<Piano>, onAdd: () -> Unit, onFree: () -> Unit, onOpen: (Piano) -> Unit, onFreeWith: (Piano) -> Unit, onCurve: (Piano) -> Unit, onAgain: (Piano) -> Unit, onDelete: (Piano) -> Unit) {
+fun HomeScreen(pianos: List<Piano>, onAdd: () -> Unit, onFree: () -> Unit, onOpen: (Piano) -> Unit, onFreeWith: (Piano) -> Unit, onCurve: (Piano) -> Unit, onAgain: (Piano) -> Unit, onDelete: (Piano) -> Unit, more: @Composable () -> Unit = {}) {
     var deleting by remember { mutableStateOf<Piano?>(null) }
     var again by remember { mutableStateOf<Piano?>(null) }
     Page("Your pianos", {
@@ -74,11 +80,12 @@ fun HomeScreen(pianos: List<Piano>, onAdd: () -> Unit, onFree: () -> Unit, onOpe
                 }
             }
         }
+        more()
     }
     deleting?.let { p -> Ask("Delete ${p.name}?", "Its measurements are lost.", "Delete", { deleting = null }) { deleting = null; onDelete(p) } }
     again?.let { p -> Ask("Measure ${p.name} again?", "Each string you measure replaces the old one. The rest stay as they are." + if (p.run != null) " The tuning under way ends, because its targets may move." else "", "Measure", { again = null }) { again = null; onAgain(p) } }
 }
 
 @Composable
-private fun Ask(title: String, text: String, yes: String, onNo: () -> Unit, onYes: () -> Unit) =
+internal fun Ask(title: String, text: String, yes: String, onNo: () -> Unit, onYes: () -> Unit) =
     AlertDialog(onNo, { TextButton(onYes) { Text(yes) } }, dismissButton = { TextButton(onNo) { Text("Cancel") } }, title = { Text(title) }, text = { Text(text) })

@@ -68,6 +68,8 @@ private fun matching(s: PlanStep, v: StringView): String {
     val u = v.unison; val name = stringName(s)
     return when {
         u == null -> "Play ${noteName(s.midi)} and let it ring. Turn the $name until the beating slows down and stops."
+        u.another && s.string < s.strings -> "I hear another string too. Check that the wedge mutes the string to the right."
+        u.another -> "I hear one pitch too many. An earlier string may have slipped: go back and check it."
         u.together && v.beating != true -> "I hear one pitch. Strike firmly a few times, then let your ear decide."
         u.side == 0 && u.apart < CLOSE_CENTS -> "Very close. Turn the $name a hair. If the beating speeds up, go back."
         u.side == 0 -> "I can't tell which way yet. Play again and let it ring."
@@ -79,9 +81,9 @@ private const val CLOSE_CENTS = 3.0
 /** The middle is the first string of the key, the needle the one being turned. */
 @Composable
 private fun UnisonMeter(v: StringView) {
-    val u = v.unison; val one = u != null && u.together && v.beating != true
+    val u = v.unison?.takeIf { !it.another }; val one = u != null && u.together && v.beating != true
     val colour = if (u == null) MaterialTheme.colorScheme.onSurfaceVariant else if (one) InTune else Off
-    Column(Modifier.fillMaxWidth().alpha(if (v.tuning.sounding || u == null) 1f else 0.55f), horizontalAlignment = Alignment.CenterHorizontally) {
+    Column(Modifier.fillMaxWidth().alpha(if (v.tuning.sounding && !v.unisonOld || u == null) 1f else 0.55f), horizontalAlignment = Alignment.CenterHorizontally) {
         Row(Modifier.widthIn(max = 480.dp).fillMaxWidth(), Arrangement.SpaceBetween) { Quiet("flat"); Quiet("left string"); Quiet("sharp") }
         Meter(u?.let { if (one) 0.0 else if (it.side == 0) it.apart else it.side * it.apart }, colour, Unison.TOGETHER_CENTS, u != null && !one && u.side == 0, v.trail)
         Text(if (u == null) "–" else if (one) "together" else "%.1f cents apart".format(u.apart), fontSize = 28.sp, color = colour)
@@ -120,7 +122,9 @@ fun TuneScreen(state: AppState, onDone: (Outcome) -> Unit, onBack: () -> Unit, o
         }
         Text(instruction(s, v, state.alone), Modifier.fillMaxWidth(), style = MaterialTheme.typography.titleLarge, color = if (warn) Off else if (v.phase != Phase.TUNE && !byEar) InTune else MaterialTheme.colorScheme.onSurface)
         if (!byEar && v.phase == Phase.BLOWS) Quiet("Firm strikes: ${minOf(v.blows, StringTuner.BLOWS)} of ${StringTuner.BLOWS}")
+        if (byEar && run.results.any { it.midi == s.midi && it.string == 1 && it.ownBeat != null }) Quiet("The left string beats a little by itself, so this key will never be perfectly still. Aim for the calmest sound.")
         if (byEar) Quiet(when {
+            v.unison?.another == true -> "Until it is silent I can't say which way to turn. Check the lever is on the right pin, too."
             v.unison?.together == true && v.beating != true -> "Slower beating than I can hear is still possible."
             v.unison?.side == 0 -> "Let it ring as long as it will."
             v.unison != null -> "If the beating speeds up as you turn, go the other way: trust your ear over the needle."

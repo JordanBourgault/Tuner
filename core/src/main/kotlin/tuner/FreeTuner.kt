@@ -5,11 +5,16 @@ import at.clavierhaus.claviertuner.measure.PhaseReader
 import at.clavierhaus.claviertuner.measure.StringMeasure
 import at.clavierhaus.claviertuner.tuning.KeyIdentifier
 import at.clavierhaus.claviertuner.tuning.Notes
+import kotlinx.serialization.Serializable
+import kotlin.math.PI
 import kotlin.math.abs
+import kotlin.math.cos
 import kotlin.math.log10
 import kotlin.math.pow
+import kotlin.math.sin
 
 /** What the screen shows. [cents]: + is sharp. [fine] false: a quick estimate, good to a few cents. */
+@Serializable
 data class Tuning(
     val midi: Int? = null,
     val cents: Double? = null,
@@ -52,6 +57,10 @@ class FreeTuner(private val sampleRate: Int = 48_000) {
 
     private val levels = ArrayDeque<Double>()
     private var floorDb = Double.NaN
+    /** Since the last bang. */
+    val samplesSinceStrike get() = minOf(hopsSinceStrike, 1000) * HOP
+    /** How far the sound of this moment stands above the room, in dB. */
+    val aboveRoomDb get() = if (levels.isEmpty()) 0.0 else levels.last() - floorDb
     private var hopsSinceStrike = Int.MAX_VALUE / 2
 
     private var strikes = 0
@@ -66,7 +75,12 @@ class FreeTuner(private val sampleRate: Int = 48_000) {
     private var readerPartial = 1
     private val fineCents = ArrayDeque<Double>()
     private var hopsSinceFine = 0
+    /** How long the last reading stands while none comes. The reader starts over at any bang, also one that was not the string. */
+    private var patience = STALE_HOPS
     private var levelDb: Double? = null
+    /** Something was struck; how loud the string was just before. Whether it was the string will show in its own partial. */
+    private var levelBefore: Double? = null
+    private var soundBefore = 0.0
 
     fun push(samples: FloatArray): Tuning {
         for (s in samples) {
@@ -81,14 +95,25 @@ class FreeTuner(private val sampleRate: Int = 48_000) {
     private fun step() {
         recent.copyInto(recent, 0, HOP); hop.copyInto(recent, HISTORY - HOP)
         val db = 10 * log10(hop.sumOf { it.toDouble() * it } / HOP + 1e-14)
-        floorDb = if (floorDb.isNaN()) db else minOf(floorDb + FLOOR_RISE_DB, db)
+        // while something rings the room cannot be heard, so what was known of it stands
+        floorDb = if (floorDb.isNaN()) db else minOf(floorDb + if (hopsSinceStrike < RINGING_HOPS) FLOOR_CREEP_DB else FLOOR_RISE_DB, db)
         val struck = levels.size == STRIKE_LOOKBACK && db - levels.max() >= STRIKE_DB && db - floorDb >= SOUND_DB
+        val quieter = levels.maxOrNull() ?: db
         levels.addLast(db); if (levels.size > STRIKE_LOOKBACK) levels.removeFirst()
-        val sounding = db - floorDb >= SOUND_DB
+        // a note once heard is followed further down than a new one is looked for
+        val sounding = db - floorDb >= if (state.sounding && fineCents.size >= MIN_FINE && hopsSinceFine < patience) FOLLOW_DB else SOUND_DB
         hopsSinceStrike++
         if (struck) {
-            hopsSinceStrike = 0; strikes++
-            lastGuess = null; topHz.clear(); roughHz.clear(); stiffness.clear(); fineCents.clear(); topNote = false
+            hopsSinceStrike = 0
+            val lock = lockedMidi
+            // locked on a string that is being read: a creak of the lever or the thump of a key must not wipe that out
+            if (lock != null && lock < TopNotes.LOWEST_MIDI && reader != null && hopsSinceFine < patience) { if (levelBefore == null) levelBefore = partialDb(HISTORY - PARTIAL_WINDOW - HOP); soundBefore = quieter; patience = CLICK_HOPS }
+            else { levelBefore = null; newStrike() }
+        }
+        levelBefore?.let { before ->
+            // a click is over by the time the window has left it behind, a string goes on ringing
+            if (hopsSinceStrike >= FIRST_LOOK_HOPS && (partialDb(HISTORY - PARTIAL_WINDOW) >= before + STRUCK_PARTIAL_DB || db >= soundBefore + STRUCK_PARTIAL_DB)) { levelBefore = null; newStrike() }
+            else if (hopsSinceStrike > NAMING_HOPS) levelBefore = null
         }
         if (sounding) {
             findTopNote()
@@ -96,6 +121,18 @@ class FreeTuner(private val sampleRate: Int = 48_000) {
         }
         readFine()
         show(sounding)
+    }
+
+    private fun newStrike() {
+        strikes++; patience = STALE_HOPS
+        lastGuess = null; topHz.clear(); roughHz.clear(); stiffness.clear(); fineCents.clear(); topNote = false
+    }
+
+    /** How loud the partial listened to is in [recent] from [from] on. */
+    private fun partialDb(from: Int): Double {
+        val w = 2 * PI * (reader?.targetHz ?: return -200.0) / sampleRate; var a = 0.0; var b = 0.0
+        for (n in 0 until PARTIAL_WINDOW) { val v = recent[from + n] * (0.5 - 0.5 * cos(2 * PI * n / PARTIAL_WINDOW)); a += v * cos(w * n); b += v * sin(w * n) }
+        return 10 * log10(a * a + b * b + 1e-20)
     }
 
     /** The top octave, only in the short moment it rings. */
@@ -157,7 +194,7 @@ class FreeTuner(private val sampleRate: Int = 48_000) {
 
     private fun startNote(midi: Int?) {
         note = midi
-        reader = null; fineCents.clear(); roughHz.clear(); stiffness.clear(); topNote = false; hopsSinceFine = 0
+        reader = null; fineCents.clear(); roughHz.clear(); stiffness.clear(); topNote = false; hopsSinceFine = 0; levelBefore = null
     }
 
     private fun readFine() {
@@ -170,14 +207,14 @@ class FreeTuner(private val sampleRate: Int = 48_000) {
         val target = curve?.partialHz(midi, readerPartial)
             ?: (readerPartial * targetHz(midi) * StringMeasure.ratio(readerPartial, median(stiffness)))
         fineCents.addLast(Notes.centsOff(reading.hz, target)); if (fineCents.size > STEADY_HOPS) fineCents.removeFirst()
-        hopsSinceFine = 0
+        hopsSinceFine = 0; if (hopsSinceStrike > 3) patience = STALE_HOPS
     }
 
     private fun show(sounding: Boolean) {
         val midi = note ?: return
         val locked = lockedMidi != null
         if (!sounding) { state = state.copy(midi = midi, sounding = false, locked = locked, strikes = strikes); return }
-        val fineNow = fineCents.size >= MIN_FINE && hopsSinceFine < STALE_HOPS
+        val fineNow = fineCents.size >= MIN_FINE && hopsSinceFine < patience
         state = when {
             fineNow -> {
                 val s = fineCents.sorted()
@@ -200,6 +237,12 @@ class FreeTuner(private val sampleRate: Int = 48_000) {
         private const val SOUND_DB = 10.0
         /** The room's level is followed down at once and up by about 2 dB a second. */
         private const val FLOOR_RISE_DB = 0.04
+        /** The same under a ringing note, for about nine seconds after a strike. */
+        private const val FLOOR_CREEP_DB = 0.004
+        private const val RINGING_HOPS = 420
+        private const val FOLLOW_DB = 3.0
+        private const val STRUCK_PARTIAL_DB = 3.0
+        private const val PARTIAL_WINDOW = 4096
         private const val FIRST_LOOK_HOPS = 5
         private const val LOOK_EVERY_HOPS = 3
         /** About half a second. */
@@ -218,6 +261,7 @@ class FreeTuner(private val sampleRate: Int = 48_000) {
         private const val REAIM_CENTS = 8.0
         private const val MIN_FINE = 4
         private const val STALE_HOPS = 12
+        private const val CLICK_HOPS = 70
         private const val STEADY_HOPS = 20
         private const val STEADY_CENTS = 1.0
     }
