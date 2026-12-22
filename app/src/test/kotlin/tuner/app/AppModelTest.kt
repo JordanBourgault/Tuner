@@ -72,7 +72,7 @@ class AppModelTest {
     }
 
     @Test fun aRecordedTuningReplaysAsItWasShown() {
-        val m = AppModel(app); val s = { m.state.value }; val p = learned("rec"); assertTrue(s().canRecord)
+        val m = AppModel(app); val s = { m.state.value }; val p = learned("rec"); assertTrue(s().canRecord); assertTrue(s().version, Regex("""0\.\d+(\+ \(.+\))?""").matches(s().version))
         m.record(true); m.tunePiano(p); m.beginTuning(); val c = s().curve!!.stretch(41)
         fun play(x: FloatArray) { for (i in x.indices step 1024) m.hear(x.copyOfRange(i, min(i + 1024, x.size))) }
         play(strike(41, c, 2.0)); m.mark("Wrong"); m.stringDone(Outcome.ACCEPTED)
@@ -80,7 +80,30 @@ class AppModelTest {
         assertEquals(Recording(4, 1), s().recording); m.home(); m.record(false); assertNull(s().recording); assertEquals(1, s().takes.count)
         val take = Take(java.io.File(app.noBackupFilesDir, "takes").listFiles()!!.single()); val parts = take.parts.filter { it.listening.what == "string" }
         assertEquals(listOf(1, 2), parts.map { it.listening.step!!.string }); assertEquals(last, take.replay(parts[1]).last().second); assertEquals(last, parts[1].shown.last().string); assertEquals(-1, last.unison!!.side)
+        assertTrue(take.lines.first().event!!.endsWith("version ${s().version}"))
         assertTrue(parts[0].events.any { it.event == "mark: Wrong" }); m.deleteTakes(); assertEquals(0, s().takes.count)
+    }
+
+    @Test fun aPianoFarOutOfTuneGetsARoughPassAndIsCheckedAgain() {
+        val far = Piano("far", "Sister", pitchCheck = PitchCheck.NOTES.map { Heard(it, -80.0) }).also { PianoStore(java.io.File(app.filesDir, "pianos")).save(it) }
+        val m = AppModel(app); val s = { m.state.value }; val typical = Curve.typical(440.0)
+        m.continueLearning(far); assertEquals(Place.PITCH, s().place); assertEquals("the advice, not a new check", 8, s().heard.size)
+        m.roughIntro(); assertEquals(Place.TUNE_INTRO, s().place); m.beginTuning(true); assertEquals(PlanStep(21, 1, 1), s().step); m.jumpTo(60)
+        m.hear(strike(60, typical.stretch(60) - 80, 2.4)); assertEquals(-80.0, s().string.found!!, 3.0); assertEquals(20.0, s().string.aim, 1.0); assertEquals(-100.0, s().string.tuning.cents!!, 4.0)
+        m.hear(strike(60, typical.stretch(60) + 20, 2.4)); assertEquals(StringTuner.Phase.READY, s().string.phase); m.stringDone(Outcome.TUNED)
+        s().piano!!.run!!.results.single().let { assertEquals("saved from its place, not from the aim", 20.0, it.cents!!, 3.0); assertEquals(-80.0, it.found!!, 3.0) }
+        val both = strike(60, typical.stretch(60) + 20, 2.4).let { a -> val o = strike(60, typical.stretch(60) - 75, 2.4); FloatArray(a.size) { (a[it] + 0.8f * o[it]) / 2 } }
+        m.hear(both); assertEquals(-1, s().string.unison!!.side); assertEquals(95.0, s().string.unison!!.apart, 5.0)
+
+        // stopped and gone on with, though nothing is measured yet
+        val n = AppModel(app); val z = { n.state.value }; n.tunePiano(z().pianos.single()); assertEquals(PlanStep(60, 2, 3), z().step)
+        var left = 400; while (z().place == Place.TUNE && left-- > 0) n.stringDone(Outcome.ACCEPTED)
+        assertEquals(Place.TUNE_END, z().place); n.endRoughPass(); assertEquals(Place.PITCH, z().place); assertTrue(z().heard.isEmpty()); assertNull(z().piano!!.run)
+        for (k in PitchCheck.NOTES) n.hear(strike(k, typical.stretch(k) - 4, 1.6))
+        assertFalse(PitchVerdict.of(z().piano!!.pitchCheck, 440.0)!!.rough); n.pitchDone(); assertEquals("now it can be measured", Place.SAMPLE, z().place); n.home()
+
+        // one already measured goes straight on to the fine tuning
+        n.tunePiano(learned("l")); n.beginTuning(true); n.endRoughPass(); repeat(8) { n.skipKey() }; n.pitchDone(); assertEquals(Place.TUNE_INTRO, z().place); n.beginTuning(); assertEquals(Pass.FINE, z().piano!!.run!!.pass); assertEquals(PlanStep(41, 1, 3), z().step)
     }
 
     @Test fun measuringAgainEndsTheTuningUnderWay() {

@@ -20,6 +20,7 @@ data class Listening(
     val byEar: Boolean = false,
     val reference: Double? = null,
     val ownBeat: Double? = null,
+    val raise: Raise? = null,
     /** False: the same free tuner goes on, with another A4 or lock. */
     val fresh: Boolean = true,
 )
@@ -121,7 +122,7 @@ class Take(folder: File) {
         val starts = lines.withIndex().filter { it.value.listening?.fresh == true }
         var seen = 0
         starts.forEachIndexed { n, (i, l) ->
-            lines.subList(seen, i + 1).forEach { p -> p.piano?.let { curve = it.curve() } }; seen = i
+            lines.subList(seen, i + 1).forEach { p -> p.piano?.let { curve = if (it.run?.pass == Pass.ROUGH) it.roughCurve() else it.curve() } }; seen = i
             val end = starts.getOrNull(n + 1)
             val inside = lines.subList(i + 1, end?.index ?: lines.size)
             add(Part(l.listening!!, curve, l.at.toInt(), (end?.value?.at ?: sound.size.toLong()).toInt(), inside.filter { it.string != null || it.tuning != null }, inside.filter { it.event != null || it.listening != null }))
@@ -132,7 +133,7 @@ class Take(folder: File) {
     fun replay(part: Part, ownBeat: Double? = part.listening.ownBeat, tuner: (StringTuner) -> Unit = {}): List<Pair<Int, StringView>> {
         val l = part.listening; val out = ArrayList<Pair<Int, StringView>>()
         if (l.what == "string" && part.curve != null) {
-            val t = StringTuner(l.step!!.midi, part.curve, l.byEar, l.reference, ownBeat).also(tuner)
+            val t = StringTuner(l.step!!.midi, part.curve, l.byEar, l.reference, ownBeat, l.raise).also(tuner)
             for (i in part.from until part.to step PIECE) { val e = minOf(i + PIECE, part.to); out += e to t.push(sound.copyOfRange(i, e)) }
         } else if (l.what == "free") {
             val t = FreeTuner().apply { a4Hz = l.a4Hz; curve = part.curve.takeIf { l.midi == ON_CURVE } }

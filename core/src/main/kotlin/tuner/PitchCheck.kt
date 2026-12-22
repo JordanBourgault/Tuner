@@ -6,7 +6,7 @@ import kotlin.math.round
 
 /** Where the piano stands before anything is touched: a few keys, one after the other, no mutes. */
 class PitchCheck(a4Hz: Double) {
-    private val tuner = FreeTuner().apply { curve = Curve.typical(a4Hz); lockedMidi = NOTES.first() }
+    private val tuner = FreeTuner().apply { curve = Curve.typical(a4Hz); farFlat = true; lockedMidi = NOTES.first() }
     private val readings = ArrayList<Double>()
     private var strikesBefore = 0
     private var strike = 0
@@ -44,10 +44,20 @@ class PitchCheck(a4Hz: Double) {
 }
 
 /** What a pitch check means. [average] in cents, + is sharp. */
-data class PitchVerdict(val average: Double, val spread: Double, val advice: Advice, val suggestedA4: Double?) {
+data class PitchVerdict(val average: Double, val spread: Double, val advice: Advice, val suggestedA4: Double?,
+    /** For a piano far flat: the pitch at which its strings could stay about where they are. */
+    val lowA4: Double? = null) {
     enum class Advice { READY, ROUGH_PASS_FIRST, FAR_OFF, VERY_FAR_OFF }
 
+    /** Best brought near pitch before anything is measured. */
+    val far get() = advice == Advice.FAR_OFF || advice == Advice.VERY_FAR_OFF
+    /** Too far off, or too uneven, for one fine tuning to hold. */
+    val rough get() = advice != Advice.READY || spread > UNEVEN
+
     companion object {
+        private const val UNEVEN = 40.0
+        const val LOWEST_A4 = 415.0
+
         /** Null when too little was heard to say. */
         fun of(heard: List<Heard>, a4Hz: Double): PitchVerdict? {
             val c = heard.mapNotNull { it.cents }.sorted()
@@ -56,7 +66,8 @@ data class PitchVerdict(val average: Double, val spread: Double, val advice: Adv
             val advice = when { abs(middle) < 10 -> Advice.READY; abs(middle) <= 40 -> Advice.ROUGH_PASS_FIRST; abs(middle) <= 100 -> Advice.FAR_OFF; else -> Advice.VERY_FAR_OFF }
             // a piano a little off as a whole can stay where it is: every string moves less and holds better
             val near = round(a4Hz * 2.0.pow(middle / 1200) * 2) / 2
-            return PitchVerdict(middle, c.last() - c.first(), advice, near.takeIf { advice == Advice.READY && abs(middle) >= 3 })
+            return PitchVerdict(middle, c.last() - c.first(), advice, near.takeIf { advice == Advice.READY && abs(middle) >= 3 },
+                near.takeIf { middle < -40 }?.coerceAtLeast(LOWEST_A4))
         }
     }
 }

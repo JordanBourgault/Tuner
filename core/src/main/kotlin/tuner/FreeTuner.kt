@@ -11,6 +11,7 @@ import kotlin.math.abs
 import kotlin.math.cos
 import kotlin.math.log10
 import kotlin.math.pow
+import kotlin.math.roundToInt
 import kotlin.math.sin
 
 /** What the screen shows. [cents]: + is sharp. [fine] false: a quick estimate, good to a few cents. */
@@ -45,6 +46,9 @@ class FreeTuner(private val sampleRate: Int = 48_000) {
     /** Listen for this note only, however far off it is; null follows whatever is played. */
     var lockedMidi: Int? = null
         set(v) { if (v != field) { field = v; startNote(v ?: note); state = Tuning(midi = v ?: note, locked = v != null, strikes = strikes) } }
+
+    /** Locked on a string that may stand up to three semitones flat, on a piano long untuned. */
+    var farFlat = false
 
     var state = Tuning()
         private set
@@ -140,7 +144,7 @@ class FreeTuner(private val sampleRate: Int = 48_000) {
         if (hopsSinceStrike !in TOP_FROM_HOPS..TOP_TO_HOPS) return
         val lock = lockedMidi
         if (lock != null && lock < TopNotes.LOWEST_MIDI) return
-        val hz = topNotes.find(recent, lock?.let { targetHz(it) }) ?: return
+        val hz = topNotes.find(recent, lock?.let { targetHz(it) }, 2.0.pow((if (farFlat) FAR_REACH_CENTS else LOCK_REACH_CENTS) / 1200)) ?: return
         val midi = lock ?: Notes.nearestMidi(hz, a4Hz)
         if (topHz.isNotEmpty() && abs(Notes.centsOff(hz, median(topHz))) > TOP_AGREE_CENTS) topHz.clear()
         topHz += hz
@@ -154,12 +158,13 @@ class FreeTuner(private val sampleRate: Int = 48_000) {
         if (lock != null) {
             val peaks = finder.peaksOf(recent, HISTORY - WINDOW)?.first ?: return
             // a string far off its pitch is looked for where it may be, not only where it should be
-            val fit = LOCK_SEARCH_CENTS.map { finder.fit(peaks, lock, a4Hz * 2.0.pow(it / 1200)) }
-                .filter { it.score >= KeyIdentifier.MIN_SCORE && abs(Notes.centsOff(it.f1, targetHz(lock))) <= LOCK_REACH_CENTS }
+            val fit = (if (farFlat) FAR_SEARCH_CENTS else LOCK_SEARCH_CENTS).map { finder.fit(peaks, lock, a4Hz * 2.0.pow(it / 1200)) }
+                .filter { it.score >= KeyIdentifier.MIN_SCORE && Notes.centsOff(it.f1, targetHz(lock)) in -(if (farFlat) FAR_REACH_CENTS else LOCK_REACH_CENTS)..LOCK_REACH_CENTS }
                 .maxByOrNull { it.score } ?: return
             // the overtones of a lower note fit this one perfectly: make sure it is not that note being played
             val heard = finder.identify(recent, a4Hz)
-            if (heard != null && heard.midi - lock in OVERTONES_BELOW) return
+            val stands = lock + (Notes.centsOff(fit.f1, targetHz(lock)) / 100).roundToInt()
+            if (heard != null && heard.midi - stands in OVERTONES_BELOW) return
             accept(lock, fit.f1, fit.b)
             return
         }
@@ -258,6 +263,8 @@ class FreeTuner(private val sampleRate: Int = 48_000) {
         private const val TOP_AGREE_CENTS = 12.0
         private val LOCK_SEARCH_CENTS = listOf(0.0, -50.0, 50.0, -100.0, 100.0)
         private const val LOCK_REACH_CENTS = 150.0
+        private val FAR_SEARCH_CENTS = LOCK_SEARCH_CENTS + listOf(-150.0, -200.0, -250.0, -300.0)
+        private const val FAR_REACH_CENTS = 320.0
         private const val REAIM_CENTS = 8.0
         private const val MIN_FINE = 4
         private const val STALE_HOPS = 12

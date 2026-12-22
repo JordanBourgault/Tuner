@@ -17,7 +17,7 @@ class StringSampler(val midi: Int, a4Hz: Double, private val clock: () -> Long =
         private set
 
     private val curve = Curve.typical(a4Hz)
-    private val tuner = FreeTuner(RATE).apply { this.curve = this@StringSampler.curve; lockedMidi = midi }
+    private val tuner = FreeTuner(RATE).apply { this.curve = this@StringSampler.curve; farFlat = true; lockedMidi = midi }
     private val recent = FloatArray((RATE * 3.0).toInt() / FreeTuner.HOP * FreeTuner.HOP)
     private var strike = 0
     /** Samples since the strike being listened to; -1 when none is. */

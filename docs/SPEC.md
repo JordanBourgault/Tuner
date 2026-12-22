@@ -100,9 +100,17 @@ Steps for a 3-string note, with one wedge (confirm this pattern at the piano):
 **Wrong-pin guard:** if five strikes in a row read the same while still off (the app cannot feel the lever turn),
 say "Stop: check the lever is on the right pin". This is the main way strings get broken.
 
-**Rough pass (pitch raise):** overshoot by a share of each note's flatness: middle 25 %, treble 30 %, bass 10 %,
-never beyond +30 c. Looser tolerance (5 c). Then a new pitch check before the fine pass.
-The engine already accepts a per-note offset (`targetOffsetCents`).
+**Rough pass (pitch raise):** as built, a toggle before tuning, preset from the pitch check, and offered straight after the check
+when the piano is more than 40 c off (nothing needs to be measured first; it goes by an ordinary piano's curve).
+- From A0 up to C8, the same wedge steps, 5 c tolerance, no test blows. Strings are found up to 300 c flat, and those matched to
+  the first up to about 200 c from it.
+- Overshoot is a share of the flatness of the keys around: middle 25 %, treble 30 %, one- and two-string keys 10 %, never beyond +30 c.
+  Where they stand more than 100 c flat there is none, since a second pass is needed anyway.
+- A string more than 70 c from where its neighbours were found: "check the key and the pin".
+- Then a new pitch check, which leads on to another rough pass, to measuring, or to the fine tuning.
+- Alternative offered for a piano far flat: a lower A4 (not under 415 Hz), so the strings move less.
+- Strings measured more than 50 c off have their stiffness corrected for the tension they will have at pitch.
+- Checked on real strings by slowing down recordings by 60-250 c; not yet on a piano that is really flat.
 
 **End:** skipped notes, then a quick re-check of a few early notes for drift.
 
@@ -155,6 +163,6 @@ The live reading is pointed at the string and not at its target, so it is fine a
   is dropped after half a second. On that session second and third strings are shown about twice as long as before.
 - [x] A string that beats by itself (A6 left, 2.5 c) is learned while it sounds alone and set aside. A third string sounding gives a
   warning and no direction. Not yet tried live.
-- [ ] Step 4, rough pass
+- [x] Step 4, rough pass (built, not yet used at a piano)
 
 Build: `JAVA_HOME=~/.local/opt/jdk-21 ./gradlew :engine:test :core:test :app:testDebugUnitTest :app:assembleDebug`

@@ -19,15 +19,15 @@ internal class TopNotes(private val sampleRate: Int) {
     private val mag = DoubleArray(SIZE / 2)
     private val binHz = sampleRate.toDouble() / SIZE
 
-    /** The pitch in the last [WINDOW] samples of [x], or null. With [nearHz], only within a semitone and a half of it. */
-    fun find(x: FloatArray, nearHz: Double? = null): Double? {
+    /** The pitch in the last [WINDOW] samples of [x], or null. With [nearHz], only within the factor [near] of it, a semitone and a half. */
+    fun find(x: FloatArray, nearHz: Double? = null, near: Double = NEAR): Double? {
         val from = x.size - WINDOW
         if (from < 0) return null
         re.fill(0.0); im.fill(0.0)
         for (i in 0 until WINDOW) re[i] = x[from + i] * (0.5 - 0.5 * cos(2 * PI * i / (WINDOW - 1)))
         Fft.transform(re, im)
         for (i in mag.indices) mag[i] = sqrt(re[i] * re[i] + im[i] * im[i])
-        val lo = bin(nearHz?.let { it / NEAR } ?: LOWEST_HZ)
+        val lo = bin(nearHz?.let { it / near } ?: LOWEST_HZ)
         val hi = bin(nearHz?.let { it * NEAR } ?: HIGHEST_HZ).coerceAtMost(mag.size - 2)
         val top = (lo..hi).maxByOrNull { mag[it] } ?: return null
         if (top == lo || top == hi) return null

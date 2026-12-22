@@ -23,22 +23,38 @@ data class Unison(
  * Tells which way to turn a string that beats against its neighbour. The beat alone cannot: 3 cents flat and 3 cents
  * sharp beat alike. But the first string of the key has just been read by itself, [reference] cents from the curve. So the
  * two pitches in the sound are found, the one nearer that reading is the first string, and the other one is this string.
+ * [wide]: for a rough pass, over two semitones to either side, to a few cents only, on a lower partial.
  * Some strings beat by themselves: [ownBeat] is where the first string's second pitch lies, in cents from its main one.
  * When both are about as near, or the other way round explains the sound almost as well, no side is named.
  */
-class UnisonReader(midi: Int, curve: Curve, reference: Double, private val ownBeat: Double? = null, private val sampleRate: Int = 48_000) {
-    private val partial = PartialMap.listening(midi)
+class UnisonReader(midi: Int, curve: Curve, reference: Double, private val ownBeat: Double? = null, private val wide: Boolean = false, private val sampleRate: Int = 48_000) {
+    private val partial = if (!wide) PartialMap.listening(midi) else if (midi < 48) 3 else if (midi < 72) 2 else 1
     private val at = curve.partialHz(midi, partial) * 2.0.pow(reference / 1200)
     private val centHz = at * ln(2.0) / 1200
+    /** Cents are not even in Hz: over two semitones the difference is a tenth. */
+    private fun centsAt(hz: Double) = 1200 * log2(1 + hz / at)
     /** How exactly the first string was read. */
-    private val slack = if (midi >= 84) 2.0 else 1.0
+    private val slack = if (wide) 3.0 else if (midi >= 84) 2.0 else 1.0
+    private val slip = if (wide) 10.0 else SLIP_CENTS
     /** The shortest strings: 50 cents is over 100 Hz up there, so look twice as often. */
     private val quick = if (midi >= 90) 2 else 1
-    private val stride = STEP / quick
-    private val reach = minOf(REACH_CENTS * centHz, REACH_HZ * quick)
+    /** Wide: as far as the string's next partial stays out of it. */
+    private val reach = if (wide) minOf(WIDE_CENTS * centHz, 0.42 * curve.f1(midi)) else minOf(REACH_CENTS * centHz, REACH_HZ * quick)
+    private val stride = if (wide) (sampleRate / (2.6 * reach)).toInt().coerceIn(32, STEP) else STEP / quick
+    /** Counted in strides: the longest stretch looked at, the last part of it, and the least that will do. */
+    private val longest: Int
+    private val shortWindow: Int
+    private val shortest: Int
+    init {
+        val rate = sampleRate / stride.toDouble()
+        if (wide) {
+            // no longer than the steps of the search can follow: about 3 cents are told apart then
+            longest = (rate * (GRID / (4 * reach)).coerceIn(0.25, 1.2)).toInt(); shortWindow = longest; shortest = minOf(longest, (rate * 0.25).toInt())
+        } else { longest = LONGEST * quick; shortWindow = SHORT_WINDOW * quick; shortest = SHORTEST * quick }
+    }
 
     /** Lets the partial through and keeps its neighbours, one fundamental away, out. */
-    private val window = (3 * sampleRate / (0.9 * curve.f1(midi))).toInt().coerceIn(768 / quick, 4096).let { n -> DoubleArray(n) { val p = 2 * PI * (it + 0.5) / n; 0.42 - 0.5 * cos(p) + 0.08 * cos(2 * p) } }
+    private val window = (3 * sampleRate / (0.9 * curve.f1(midi))).toInt().coerceIn(if (wide) 384 else 768 / quick, 4096).let { n -> DoubleArray(n) { val p = 2 * PI * (it + 0.5) / n; 0.42 - 0.5 * cos(p) + 0.08 * cos(2 * p) } }
     private val raw = FloatArray(window.size)
     private var rawAt = 0
     private var count = 0L
@@ -62,17 +78,17 @@ class UnisonReader(midi: Int, curve: Curve, reference: Double, private val ownBe
             var c = cos(w * first); var d = sin(w * first); val cw = cos(w); val sw = sin(w)
             for (n in raw.indices) { val v = raw[(rawAt + n) % raw.size] * window[n]; a += v * c; b -= v * d; val x = c * cw - d * sw; d = d * cw + c * sw; c = x }
             re += a; im += b
-            if (re.size > LONGEST * quick) { re.removeAt(0); im.removeAt(0) }
+            if (re.size > longest) { re.removeAt(0); im.removeAt(0) }
         }
     }
 
     /** The longest stretch that makes sense: while the lever is turning only the last moment does. */
     fun read(): Unison? {
-        for (n in listOf(re.size, SHORT_WINDOW * quick)) if (n in SHORTEST * quick..re.size) {
+        for (n in listOf(re.size, shortWindow).distinct()) if (n in shortest..re.size) {
             val two = explain(re.size - n, n); val all = pitches(re.size - n, n) ?: return two
             val told = sorted(all) ?: two ?: continue
             // which string the lever is on cannot be known then, so no side; and the first moments of a strike prove nothing
-            return if (!told.another) told else if (n >= SHORT_WINDOW * quick) told.copy(side = 0) else null
+            return if (!told.another) told else if (n >= shortWindow) told.copy(side = 0) else null
         }
         return null
     }
@@ -82,7 +98,7 @@ class UnisonReader(midi: Int, curve: Curve, reference: Double, private val ownBe
 
     /** Tells the strings apart when more than two pitches sound; null when that does not help. */
     private fun sorted(all: List<Pitch>): Unison? {
-        val first = all.filter { abs(it.cents) <= SLIP_CENTS }.maxByOrNull { it.db - 2 * abs(it.cents) } ?: return null
+        val first = all.filter { abs(it.cents) <= slip }.maxByOrNull { it.db - 2 * abs(it.cents) } ?: return null
         val own = ownBeat?.let { o -> all.filter { it !== first && abs(it.cents - first.cents - o) < OWN_BEAT_WITHIN }.maxByOrNull { it.db } }
         val rest = all.filter { it !== first && it !== own }.sortedByDescending { it.db }
         // close to a string that beats by itself, what is left of its own sound is easily taken for the other string
@@ -137,7 +153,7 @@ class UnisonReader(midi: Int, curve: Curve, reference: Double, private val ownBe
         }
         if (at.isEmpty()) return null
         val db = at.indices.map { 10 * log10(ar[it] * ar[it] + ai[it] * ai[it] + 1e-30) }; val top = db.max()
-        return at.indices.filter { db[it] > top - quietest }.map { Pitch((at[it] - half) * step / centHz, db[it] - top) }
+        return at.indices.filter { db[it] > top - quietest }.map { Pitch(centsAt((at[it] - half) * step), db[it] - top) }
     }
     private var leftRe = 0.0; private var leftIm = 0.0
 
@@ -148,7 +164,7 @@ class UnisonReader(midi: Int, curve: Curve, reference: Double, private val ownBe
         val early = (0 until n / 2).sumOf { x[it] * x[it] + y[it] * y[it] }
         val decay = (ln(early / (energy - early + 1e-30)) / seconds).coerceIn(0.1, 12.0)
         val step = minOf(0.25 * centHz, 1 / (8 * seconds)).coerceAtLeast(reach / GRID)
-        val half = ceil(reach / step).toInt(); val free = maxOf(1, (SLIP_CENTS * centHz / step).roundToInt()); val margin = maxOf(1, (slack * MARGIN * centHz / step).roundToInt()); val gap = maxOf(1, (0.5 * centHz / step).roundToInt())
+        val half = ceil(reach / step).toInt(); val free = maxOf(1, (slip * centHz / step).roundToInt()); val margin = maxOf(1, (slack * MARGIN * centHz / step).roundToInt()); val gap = maxOf(1, (0.5 * centHz / step).roundToInt())
 
         var alone = 0.0; var aloneAt = 0
         // by what the pair would mean: this string flat, cannot tell, sharp
@@ -181,7 +197,7 @@ class UnisonReader(midi: Int, curve: Curve, reference: Double, private val ownBe
         val k = (0..2).maxBy { best[it] }
         val two = left(best[k]); val one = left(alone)
         if (minOf(two, one) > UNEXPLAINED) return null
-        val cents = { steps: Int -> steps * step / centHz }
+        val cents = { steps: Int -> centsAt(steps * step) }
         // one pitch does as well, and leaves next to nothing over: they are together, or only one of them sounds
         if (one < two * CLEARLY && one < ONE_PITCH) {
             if (n < re.size) return null // the quieter string may have died away by now: only the whole ring can say so
@@ -192,7 +208,7 @@ class UnisonReader(midi: Int, curve: Curve, reference: Double, private val ownBe
         val known = k != 1 && one >= two * CLEARLY && left(best[2 - k]) > two * CLEARLY
         // something else is sounding too, and no side stands out: no answer is better than a wrong "together"
         if (!known && two > ONE_PITCH) return null
-        return Unison(cents(apart), if (known) k - 1 else 0, apart * step)
+        return Unison(abs(cents(otherAt[k]) - cents(firstAt[k])), if (known) k - 1 else 0, apart * step)
     }
 
     private inline fun turn(cyclesPerSample: Double, n: Int, each: (Int, Double, Double) -> Unit) {
@@ -204,6 +220,7 @@ class UnisonReader(midi: Int, curve: Curve, reference: Double, private val ownBe
         const val STEP = 256
         const val SETTLE_S = 0.06
         const val REACH_CENTS = 50.0
+        const val WIDE_CENTS = 230.0
         /** How far the first string may have slipped since it was read. */
         const val SLIP_CENTS = 4.0
         const val MARGIN = 0.6
@@ -223,7 +240,7 @@ class UnisonReader(midi: Int, curve: Curve, reference: Double, private val ownBe
         const val QUIETEST_DB = 11.0
         /** Pitches closer than this share of what the ring can tell apart are one. */
         const val OWN_LINE = 0.8
-        const val OWN_BEAT_WITHIN = 0.9
+        const val OWN_BEAT_WITHIN = 1.2
         const val SOLO_QUIETEST_DB = 16.0
         const val SOLO_NEXT = 0.015
         const val THIRD_CENTS = 4.0

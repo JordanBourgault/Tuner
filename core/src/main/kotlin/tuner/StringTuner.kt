@@ -18,6 +18,10 @@ data class StringView(
     val trail: List<Double> = emptyList(),
     /** [unison] is still that of the strike before. */
     val unisonOld: Boolean = false,
+    /** Rough pass: how far above its place the string is aimed. [tuning] is told from the aim. */
+    val aim: Double = 0.0,
+    /** Rough pass: where the string stood when first struck, from its place. */
+    val found: Double? = null,
 )
 
 /**
@@ -26,20 +30,23 @@ data class StringView(
  *
  * [byEar]: the string sounds with those tuned before it and is only listened to, never judged. [reference] is where the
  * first string of the key was read, in cents from the curve; with it the app can tell which way to turn.
+ * With [raise] this is a rough pass: near is enough, no test blows, and the aim lies above the string's place.
  */
-class StringTuner(val midi: Int, curve: Curve, private val byEar: Boolean = false, reference: Double? = null, ownBeat: Double? = null) {
+class StringTuner(val midi: Int, curve: Curve, private val byEar: Boolean = false, reference: Double? = null, ownBeat: Double? = null, private val raise: Raise? = null) {
     enum class Phase { TUNE, BLOWS, READY }
-    enum class Hint { MOVED, STUCK, TOO_SHARP, NOT_HEARD }
+    enum class Hint { MOVED, STUCK, TOO_SHARP, NOT_HEARD, ODD_KEY }
 
-    private val tolerance = tolerance(midi)
+    private val tolerance = tolerance(midi, raise != null)
+    private var near = 0
+    private val firstLooks = ArrayList<Double>()
     /** The first moments after a strike wander by themselves, longer in the bass. */
     private val settling = if (midi < 60) 35 else 20
-    private val tuner = FreeTuner().apply { this.curve = curve; lockedMidi = midi }
+    private val tuner = FreeTuner().apply { this.curve = curve; farFlat = raise != null; lockedMidi = midi }
     val aboveRoomDb get() = tuner.aboveRoomDb
-    var view = StringView(tuner.state)
+    var view = StringView(tuner.state, aim = if (byEar) 0.0 else raise?.aim(null) ?: 0.0)
         private set
 
-    private val pair = reference?.takeIf { byEar }?.let { UnisonReader(midi, curve, it, ownBeat) }
+    private val pair = reference?.takeIf { byEar }?.let { UnisonReader(midi, curve, it, ownBeat, raise != null) }
     /** A string sounding alone is listened to for a beat of its own. */
     private val solo = if (byEar) null else UnisonReader(midi, curve, 0.0)
     internal val heardAlone get() = solos.map { "%.1f:%s".format(it.main, it.second?.let { s -> "%.1f".format(s) }) }
@@ -72,7 +79,9 @@ class StringTuner(val midi: Int, curve: Curve, private val byEar: Boolean = fals
     }
 
     private fun hear(part: FloatArray) {
-        val t = tuner.push(part)
+        val heardNow = tuner.push(part)
+        if (raise != null && !byEar) look(heardNow)
+        val t = if (view.aim == 0.0) heardNow else heardNow.copy(cents = heardNow.cents?.minus(view.aim))
         pair?.push(part); solo?.push(part)
         if (t.strikes != strike) {
             if (now.size >= READINGS) before += median(now) // too short to read: a thump, or damped at once
@@ -101,7 +110,10 @@ class StringTuner(val midi: Int, curve: Curve, private val byEar: Boolean = fals
             return
         }
         val inTune = abs(cents) <= tolerance
-        when (phase) {
+        if (raise != null) {
+            near = if (inTune) near + 1 else 0
+            phase = if (near >= NEAR_HOPS) Phase.READY else if (inTune && phase == Phase.READY) Phase.READY else Phase.TUNE
+        } else when (phase) {
             Phase.TUNE -> if (sure(t) && inTune) { phase = Phase.BLOWS; blows = 0; hint = null; since = before.size + 1 }
             Phase.BLOWS -> if (sure(t)) {
                 if (!inTune) { phase = Phase.TUNE; hint = if (blows > 0) Hint.MOVED else null; since = before.size }
@@ -110,12 +122,13 @@ class StringTuner(val midi: Int, curve: Curve, private val byEar: Boolean = fals
             Phase.READY -> if (sure(t) && !inTune) { phase = Phase.TUNE; hint = Hint.MOVED; since = before.size }
         }
         if (phase == Phase.TUNE) hint = when {
-            cents > FAR_SHARP -> Hint.TOO_SHARP
+            oddKey() -> Hint.ODD_KEY
+            cents > (if (raise != null) FAR_SHARP_ROUGH else FAR_SHARP) -> Hint.TOO_SHARP
             stuck(cents) -> Hint.STUCK
             hint == Hint.MOVED && !(t.fine && inTune) -> Hint.MOVED
             else -> null
         }
-        view = StringView(t, phase, blows, hint, beat)
+        view = view.copy(tuning = t, phase = phase, blows = blows, hint = hint, beating = beat)
     }
 
     /**
@@ -146,6 +159,22 @@ class StringTuner(val midi: Int, curve: Curve, private val byEar: Boolean = fals
         return abs(before.last() - median(now)) <= tolerance
     }
 
+    /** Where the string stood before anyone touched it settles how high to aim. */
+    private fun look(t: Tuning) {
+        if (view.found != null || !t.sounding || t.cents == null) return
+        firstLooks += t.cents
+        // a bass string wanders by ten cents before it settles; the top ones have died away by then
+        if (firstLooks.size < if (midi >= TOP) NEAR_HOPS else settling + NEAR_HOPS) return
+        val found = raise!!.known ?: median(firstLooks.takeLast(NEAR_HOPS))
+        view = view.copy(found = found, aim = raise.aim(found)); now.clear()
+    }
+
+    /** Far from where its neighbours were found: the key beside it, more likely than not. */
+    private fun oddKey(): Boolean {
+        val around = raise?.nearby?.takeIf { it.size >= 2 && raise.known == null }?.let(::median) ?: return false
+        return view.found?.let { abs(it - around) > ODD_CENTS && abs(view.aim + (view.tuning.cents ?: 0.0) - it) < 15 } ?: false
+    }
+
     /** Struck again and again, still off, and not moving at all: the lever may be on another string's pin. */
     private fun stuck(cents: Double): Boolean {
         val last = before.drop(since).takeLast(STUCK_STRIKES)
@@ -157,7 +186,10 @@ class StringTuner(val midi: Int, curve: Curve, private val byEar: Boolean = fals
     companion object {
         const val BLOWS = 2
         /** How close is in tune, in cents. The shortest strings ring too briefly for a finer promise. */
-        fun tolerance(midi: Int) = if (midi >= TOP) 3.0 else 1.5
+        fun tolerance(midi: Int, rough: Boolean = false) = if (rough) Raise.TOLERANCE else if (midi >= TOP) 3.0 else 1.5
+        private const val NEAR_HOPS = 10
+        private const val ODD_CENTS = 70.0
+        private const val FAR_SHARP_ROUGH = 15.0
         /** C6 and C7. */
         private const val SHORT = 84
         private const val TOP = 96

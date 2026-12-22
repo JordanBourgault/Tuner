@@ -7,6 +7,8 @@ import java.io.File
 import java.nio.file.Files
 import java.nio.file.StandardCopyOption.ATOMIC_MOVE
 import java.nio.file.StandardCopyOption.REPLACE_EXISTING
+import kotlin.math.abs
+import kotlin.math.log2
 
 @Serializable enum class PianoType { GRAND, UPRIGHT }
 
@@ -21,6 +23,9 @@ data class StringLayout(val lastSingle: Int = 28, val lastDouble: Int = 40) {
 
 /** A key's pitch as found, cents from where a piano like this has it; null when it was skipped. */
 @Serializable data class Heard(val midi: Int, val cents: Double?)
+
+/** Found further off than this, a string's stiffness is worked out anew for its proper pitch. */
+private const val FAR_CENTS = 50.0
 
 @Serializable
 data class Piano(
@@ -41,7 +46,15 @@ data class Piano(
     val learned: Boolean get() = missing.isEmpty()
 
     /** Worked out afresh from the measurements, never stored. Null until all are in. */
-    fun curve(): Curve? = if (learned) Curve(a4Hz, samples.associate { it.midi to it.stiffness }) else null
+    fun curve(): Curve? = if (learned) Curve(a4Hz, Curve.typical(a4Hz).let { usual -> samples.associate { it.midi to it.atPitch(usual) } }) else null
+    /** What a rough pass goes by: an ordinary piano's curve will do for that. */
+    fun roughCurve(): Curve = curve() ?: Curve.typical(a4Hz)
+    val plan: List<PlanStep> get() = tuningPlan(layout, run?.pass ?: Pass.FINE)
+    /** A string far off pitch when measured is stiffer, or less stiff, than it will be once tuned: stiffness counts against tension, and that goes with the pitch squared. */
+    private fun Sample.atPitch(usual: Curve): Double {
+        val off = f1Hz / usual.f1(midi)
+        return if (abs(1200 * log2(off)) in FAR_CENTS..400.0) stiffness * off * off else stiffness
+    }
     /** The tuning under way, if any. */
     val run: TuningRun? get() = runs.lastOrNull()?.takeIf { it.endedAtMs == null }
     /** With [r] in place of the tuning under way, or as a new one. */

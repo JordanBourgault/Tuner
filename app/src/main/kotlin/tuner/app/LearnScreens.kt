@@ -53,14 +53,14 @@ fun verdictText(v: PitchVerdict): String {
     val where = if (abs(v.average) < 1) "right at pitch" else "about ${abs(v.average).roundToInt()} cents ${if (v.average < 0) "flat" else "sharp"}"
     return "Your piano is $where. " + when (v.advice) {
         PitchVerdict.Advice.READY -> "It can be tuned in one pass."
-        PitchVerdict.Advice.ROUGH_PASS_FIRST -> "It will need a quick rough pass before the fine tuning, because moving every string this far lets the first ones slip again. You can measure it now."
-        PitchVerdict.Advice.FAR_OFF -> "It needs a rough pass first. You can measure it now, but measure it again once it is near pitch."
-        PitchVerdict.Advice.VERY_FAR_OFF -> "That is a lot. Old or rusty strings can break when raised this far: go in stages, and think about asking a technician."
+        PitchVerdict.Advice.ROUGH_PASS_FIRST -> "It needs a quick rough pass before the fine tuning, because moving every string this far lets the first ones slip again. Measure it now; the app offers the rough pass when you start tuning."
+        PitchVerdict.Advice.FAR_OFF -> "Begin with a rough pass: every string is brought near its pitch, quickly. Then it is measured and tuned properly."
+        PitchVerdict.Advice.VERY_FAR_OFF -> "That is a lot, and it takes at least two rough passes. Old or rusty strings can break when raised this far. If you see rust, or a string breaks, stop and ask a technician."
     }
 }
 
 @Composable
-fun PitchScreen(state: AppState, onSkip: () -> Unit, onRestart: () -> Unit, onA4: (Double) -> Unit, onNext: () -> Unit, onRetry: () -> Unit) {
+fun PitchScreen(state: AppState, onSkip: () -> Unit, onRestart: () -> Unit, onA4: (Double) -> Unit, onNext: () -> Unit, onRetry: () -> Unit, onRough: () -> Unit = {}) {
     val next = PitchCheck.NOTES.getOrNull(state.heard.size)
     val p = state.piano!!
     if (next != null) Page("Where does it stand?", { TextButton(onSkip) { Text("Skip this key") } }) {
@@ -71,12 +71,20 @@ fun PitchScreen(state: AppState, onSkip: () -> Unit, onRestart: () -> Unit, onA4
         if (state.microphone == MicrophoneState.FAILED) NoMicrophone(onRetry)
     } else {
         val v = PitchVerdict.of(p.pitchCheck, p.a4Hz)
-        Page("Where does it stand?", { BigButton("Measure the strings", onClick = onNext); TextButton(onRestart) { Text("Check again") } }) {
+        Page("Where does it stand?", {
+            val on = if (p.learned && !state.remeasuring) "Go on to tuning" else "Measure the strings"
+            if (v?.far == true) BigButton("Start a rough pass", onClick = onRough) else BigButton(on, onClick = onNext)
+            Row { if (v?.far == true) TextButton(onNext) { Text(on) }; TextButton(onRestart) { Text("Check again") } }
+        }) {
             if (v == null) Text("Too few keys were heard to say. You can check again, or go on.")
             else {
                 Text(verdictText(v), style = MaterialTheme.typography.titleMedium)
                 v.suggestedA4?.let { a4 ->
                     Text("It sits close to A4 = ${hz(a4)}. Tuning it there moves the strings less, so the tuning holds better. Stay at ${hz(p.a4Hz)} if you play with other instruments.")
+                    OutlinedButton({ onA4(a4) }, Modifier.heightIn(min = 48.dp)) { Text("Use ${hz(a4)}") }
+                }
+                v.lowA4?.let { a4 ->
+                    Text("Or tune it low, at A4 = ${hz(a4)}. The strings move much less, which is kinder to an old piano, but it will not match other instruments or recordings.")
                     OutlinedButton({ onA4(a4) }, Modifier.heightIn(min = 48.dp)) { Text("Use ${hz(a4)}") }
                 }
                 for (h in p.pitchCheck) h.cents?.let { c -> if (abs(c - v.average) > 25) Text("${noteName(h.midi)} stands apart from the rest, by ${abs(c - v.average).roundToInt()} cents.", color = Off) }

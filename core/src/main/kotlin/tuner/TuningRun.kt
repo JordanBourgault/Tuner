@@ -18,9 +18,9 @@ data class PlanStep(val midi: Int, val string: Int, val strings: Int) {
     }
 }
 
-/** Up from the first key with three strings to the top, then down through the bass. Targets do not depend on the order. */
-fun tuningPlan(layout: StringLayout): List<PlanStep> =
-    ((layout.lastDouble + 1..KEYS.last) + (layout.lastDouble downTo KEYS.first))
+/** Up from the first key with three strings to the top, then down through the bass; a rough pass simply from the bottom up. Targets do not depend on the order. */
+fun tuningPlan(layout: StringLayout, pass: Pass = Pass.FINE): List<PlanStep> =
+    (if (pass == Pass.ROUGH) KEYS.toList() else (layout.lastDouble + 1..KEYS.last) + (layout.lastDouble downTo KEYS.first))
         .flatMap { m -> val n = layout.strings(m); (1..n).map { PlanStep(m, it, n) } }
 
 /** TUNED: the app saw it settle. BY_EAR: the user says so. ACCEPTED: left as it was, on the user's word. */
@@ -28,21 +28,23 @@ fun tuningPlan(layout: StringLayout): List<PlanStep> =
 
 @Serializable data class StringResult(val midi: Int, val string: Int, val outcome: Outcome, val cents: Double? = null, val atMs: Long = 0,
     /** Where the string's own second pitch lies, if it beats by itself. */
-    val ownBeat: Double? = null)
+    val ownBeat: Double? = null,
+    /** Rough pass: where the string stood before it was touched. */
+    val found: Double? = null)
 
 /** One tuning of the whole piano, over as many days as it takes. The latest result is last. */
 @Serializable
-data class TuningRun(val startedAtMs: Long, val results: List<StringResult> = emptyList(), val endedAtMs: Long? = null) {
+data class TuningRun(val startedAtMs: Long, val results: List<StringResult> = emptyList(), val endedAtMs: Long? = null, val pass: Pass = Pass.FINE) {
     fun of(s: PlanStep) = results.firstOrNull { it.midi == s.midi && it.string == s.string }
 
     /**
      * Writes down what became of [step]. The other strings of the key hang on the first: tuned anew, they must be
      * matched to it again; skipped, there is nothing to match them to.
      */
-    fun with(step: PlanStep, outcome: Outcome, cents: Double?, atMs: Long, ownBeat: Double? = null): TuningRun {
+    fun with(step: PlanStep, outcome: Outcome, cents: Double?, atMs: Long, ownBeat: Double? = null, found: Double? = null): TuningRun {
         val kept = results.filterNot { it.midi == step.midi && (it.string == step.string || step.string == 1) }
         val skipped = if (outcome == Outcome.SKIPPED && step.string == 1) (2..step.strings).map { StringResult(step.midi, it, Outcome.SKIPPED, null, atMs) } else emptyList()
-        return copy(results = kept + skipped + StringResult(step.midi, step.string, outcome, cents, atMs, ownBeat))
+        return copy(results = kept + skipped + StringResult(step.midi, step.string, outcome, cents, atMs, ownBeat, found))
     }
 
     /** The next string nobody has dealt with: onwards from [after], then whatever was passed over. Null when there is none. */

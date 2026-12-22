@@ -54,6 +54,8 @@ data class AppState(
     val canRecord: Boolean = false,
     val recording: Recording? = null,
     val takes: Takes = Takes(),
+    /** Which build this is. */
+    val version: String = "",
 )
 
 class AppModel(app: Application) : AndroidViewModel(app) {
@@ -61,7 +63,7 @@ class AppModel(app: Application) : AndroidViewModel(app) {
     private val store = PianoStore(File(app.filesDir, "pianos"))
     // not in the backup, and out of other apps' reach
     private val takesFolder = File(app.noBackupFilesDir, "takes")
-    private val _state = MutableStateFlow(AppState(canRecord = app.applicationInfo.flags and ApplicationInfo.FLAG_DEBUGGABLE != 0, takes = takes(), pianos = store.all(), a4Hz = saved.getFloat("a4", 440f).toDouble()))
+    private val _state = MutableStateFlow(AppState(canRecord = app.applicationInfo.flags and ApplicationInfo.FLAG_DEBUGGABLE != 0, takes = takes(), version = app.packageManager.getPackageInfo(app.packageName, 0).versionName.orEmpty(), pianos = store.all(), a4Hz = saved.getFloat("a4", 440f).toDouble()))
     val state = _state.asStateFlow()
 
     // Fed by the microphone's thread, changed by the screen's: every access holds [ears].
@@ -92,7 +94,7 @@ class AppModel(app: Application) : AndroidViewModel(app) {
         take?.close(); take = null
         if (on && _state.value.canRecord) {
             val started = runCatching { TakeWriter(File(takesFolder, SimpleDateFormat("yyyyMMdd-HHmmss", Locale.US).format(Date()))) }
-            take = started.getOrNull()?.also { it.line(event = "start ${Build.MODEL}, Android ${Build.VERSION.RELEASE}") }
+            take = started.getOrNull()?.also { it.line(event = "start ${Build.MODEL}, Android ${Build.VERSION.RELEASE}, version ${_state.value.version}") }
             _state.update { it.copy(recording = Recording(failure = started.exceptionOrNull()?.message)) }
         } else _state.update { it.copy(recording = null, takes = takes()) }
     }
@@ -147,7 +149,7 @@ class AppModel(app: Application) : AndroidViewModel(app) {
         when (_state.value.place) {
             Place.HOME -> return false
             Place.LAYOUT -> go(Place.DETAILS)
-            Place.PITCH -> go(Place.LAYOUT)
+            Place.PITCH -> if (_state.value.piano?.runs.isNullOrEmpty()) go(Place.LAYOUT) else home()
             Place.SAMPLE -> go(Place.PITCH)
             Place.TUNE_END -> home()
             else -> home()
@@ -177,7 +179,12 @@ class AppModel(app: Application) : AndroidViewModel(app) {
     fun addPiano() = go(Place.DETAILS) { it.copy(piano = Piano(UUID.randomUUID().toString(), "", createdAtMs = System.currentTimeMillis()), curve = null, remeasuring = false) }
 
     /** Pick up where learning stopped. */
-    fun continueLearning(p: Piano) = go(if (p.pitchCheck.isEmpty()) Place.PITCH else Place.SAMPLE) { it.copy(piano = p, curve = null, remeasuring = false) }
+    fun continueLearning(p: Piano) {
+        // far off and nothing measured yet: the advice to begin with a rough pass still stands
+        val advised = p.samples.isEmpty() && PitchVerdict.of(p.pitchCheck, p.a4Hz)?.far == true
+        go(if (p.pitchCheck.isEmpty() || advised) Place.PITCH else Place.SAMPLE) { it.copy(piano = p, curve = null, remeasuring = false) }
+        if (advised) synchronized(ears) { check = null; _state.update { it.copy(heard = p.pitchCheck) } }
+    }
 
     fun editPiano(change: (Piano) -> Piano) = _state.update { it.copy(piano = it.piano?.let(change)) }
 
@@ -195,7 +202,8 @@ class AppModel(app: Application) : AndroidViewModel(app) {
         val moved = 1200 * kotlin.math.log2(hz / p.a4Hz)
         p.copy(a4Hz = hz, pitchCheck = p.pitchCheck.map { h -> h.copy(cents = h.cents?.minus(moved)) })
     }
-    fun pitchDone() = go(Place.SAMPLE)
+    /** On to measuring, or to tuning when that is done already: after a rough pass. */
+    fun pitchDone() { val s = _state.value; if (s.piano!!.learned && !s.remeasuring) tunePiano(s.piano) else go(Place.SAMPLE) }
 
     /** Measure this string, again if need be. */
     fun aim(midi: Int) = synchronized(ears) {
@@ -222,11 +230,15 @@ class AppModel(app: Application) : AndroidViewModel(app) {
 
     /** Begin, or go on where it was left. */
     fun tunePiano(p: Piano) {
-        _state.update { it.copy(piano = p, curve = p.curve()) }
+        _state.update { it.copy(piano = p, curve = if (p.run?.pass == Pass.ROUGH) p.roughCurve() else p.curve()) }
         val run = p.run ?: return go(Place.TUNE_INTRO)
-        goTo(run.resume(tuningPlan(p.layout)))
+        goTo(run.resume(p.plan))
     }
-    fun beginTuning() { keep { it.with(TuningRun(System.currentTimeMillis())) }; tunePiano(_state.value.piano!!) }
+    /** What to know before starting; for a piano not measured yet too. */
+    fun roughIntro() = go(Place.TUNE_INTRO)
+    fun beginTuning(rough: Boolean = false) { keep { it.with(TuningRun(System.currentTimeMillis(), pass = if (rough) Pass.ROUGH else Pass.FINE)) }; tunePiano(_state.value.piano!!) }
+    /** The strings have moved, so what the pitch check said is no longer true. */
+    fun endRoughPass() { keep { it.with(it.run!!.copy(endedAtMs = System.currentTimeMillis())).copy(pitchCheck = emptyList()) }; go(Place.PITCH) { it.copy(curve = null, remeasuring = false) } }
 
     /** On to [step]; with none left, to the end. */
     private fun goTo(step: PlanStep?) {
@@ -239,22 +251,23 @@ class AppModel(app: Application) : AndroidViewModel(app) {
         // where the first string of the key was read: what the others are matched to
         val first = _state.value.piano?.run?.results?.firstOrNull { it.midi == step.midi && it.string == 1 }
         val reference = first?.cents; val ownBeat = first?.ownBeat
-        stringTuner = StringTuner(step.midi, _state.value.curve!!, byEar, reference, ownBeat).also { t -> _state.update { it.copy(step = step, alone = alone, string = t.view) } }
-        listening(Listening("string", _state.value.curve!!.a4Hz, step.midi, step, byEar, reference, ownBeat))
+        val raise = _state.value.piano?.takeIf { it.run?.pass == Pass.ROUGH }?.raise(step.midi)
+        stringTuner = StringTuner(step.midi, _state.value.curve!!, byEar, reference, ownBeat, raise).also { t -> _state.update { it.copy(step = step, alone = alone, string = t.view) } }
+        listening(Listening("string", _state.value.curve!!.a4Hz, step.midi, step, byEar, reference, ownBeat, raise))
     }
     fun checkAlone(on: Boolean) = listenTo(_state.value.step!!, on)
 
     /** Write down how this string ended and go to the next. */
     fun stringDone(outcome: Outcome) {
-        val s = _state.value; val p = s.piano!!; val step = s.step!!; val plan = tuningPlan(p.layout)
-        val cents = s.string.tuning.cents.takeIf { outcome != Outcome.SKIPPED && (!step.byEar || s.alone) }
+        val s = _state.value; val p = s.piano!!; val step = s.step!!; val plan = p.plan
+        val cents = s.string.tuning.cents?.plus(s.string.aim).takeIf { outcome != Outcome.SKIPPED && (!step.byEar || s.alone) }
         note("done $outcome")
-        val run = p.run!!.with(step, outcome, cents, System.currentTimeMillis(), if (step.byEar || outcome == Outcome.SKIPPED) null else synchronized(ears) { stringTuner?.ownBeat })
+        val run = p.run!!.with(step, outcome, cents, System.currentTimeMillis(), if (step.byEar || outcome == Outcome.SKIPPED) null else synchronized(ears) { stringTuner?.ownBeat }, s.string.found.takeIf { step.string == 1 })
         keep { it.with(run) }
         goTo(run.next(plan, step))
     }
-    fun previousString() { val plan = tuningPlan(_state.value.piano!!.layout); plan.getOrNull(plan.indexOf(_state.value.step) - 1)?.let(::goTo) }
-    fun jumpTo(midi: Int) = goTo(tuningPlan(_state.value.piano!!.layout).first { it.midi == midi })
+    fun previousString() { val plan = _state.value.piano!!.plan; plan.getOrNull(plan.indexOf(_state.value.step) - 1)?.let(::goTo) }
+    fun jumpTo(midi: Int) = goTo(_state.value.piano!!.plan.first { it.midi == midi })
     fun endTuning() { keep { it.with(it.run!!.copy(endedAtMs = System.currentTimeMillis())) }; home() }
     fun seeCurve(p: Piano) = go(Place.RESULT) { it.copy(piano = p, curve = p.curve()) }
     fun delete(p: Piano) { store.delete(p.id); home() }
