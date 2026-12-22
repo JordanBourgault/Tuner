@@ -12,7 +12,7 @@ import java.util.concurrent.TimeUnit
 /** What was listened for from here on: enough to set up the same listener again. */
 @Serializable
 data class Listening(
-    /** "free", "string", "pitch", "sample" or "nothing". */
+    /** "free", "string", "pitch", "sample", "instrument" or "nothing". */
     val what: String,
     val a4Hz: Double = 440.0,
     val midi: Int? = null,
@@ -21,7 +21,9 @@ data class Listening(
     val reference: Double? = null,
     val ownBeat: Double? = null,
     val raise: Raise? = null,
-    /** False: the same free tuner goes on, with another A4 or lock. */
+    val instrument: Instrument? = null,
+    val bowed: Boolean = false,
+    /** False: the same tuner goes on, with another A4 or lock. */
     val fresh: Boolean = true,
 )
 
@@ -140,6 +142,14 @@ class Take(folder: File) {
             val changes = ArrayDeque(part.events.filter { it.listening != null })
             for (i in part.from until part.to step PIECE) {
                 while (changes.isNotEmpty() && changes.first().at <= i) changes.removeFirst().listening!!.let { c -> if (t.a4Hz != c.a4Hz) t.a4Hz = c.a4Hz; t.lockedMidi = c.midi }
+                val e = minOf(i + PIECE, part.to); out += e to StringView(t.push(sound.copyOfRange(i, e)))
+            }
+        }
+        else if (l.instrument != null) {
+            val t = InstrumentTuner(l.instrument).apply { a4Hz = l.a4Hz; only = l.midi; bowed = l.bowed }
+            val changes = ArrayDeque(part.events.filter { it.listening != null })
+            for (i in part.from until part.to step PIECE) {
+                while (changes.isNotEmpty() && changes.first().at <= i) changes.removeFirst().listening!!.let { c -> t.a4Hz = c.a4Hz; t.only = c.midi; t.bowed = c.bowed }
                 val e = minOf(i + PIECE, part.to); out += e to StringView(t.push(sound.copyOfRange(i, e)))
             }
         }

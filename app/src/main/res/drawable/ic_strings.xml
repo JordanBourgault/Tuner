@@ -1,0 +1,8 @@
+<!-- Three strings, the middle one swinging. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android" android:width="108dp" android:height="108dp" android:viewportWidth="108" android:viewportHeight="108">
+    <path android:fillColor="#407FD1A0" android:pathData="M54,26 Q70,54 54,82 Q38,54 54,26 Z" />
+    <path android:strokeColor="#7FD1A0" android:strokeWidth="1.6" android:strokeLineCap="round" android:pathData="M54,26 Q70,54 54,82 M54,26 Q38,54 54,82" />
+    <path android:strokeColor="#7FD1A0" android:strokeWidth="3" android:strokeLineCap="round" android:pathData="M54,26 V82" />
+    <path android:strokeColor="#E3A857" android:strokeWidth="4.4" android:strokeLineCap="round" android:pathData="M34,26 V82" />
+    <path android:strokeColor="#F2EDE4" android:strokeWidth="2.2" android:strokeLineCap="round" android:pathData="M74,26 V82" />
+</vector>

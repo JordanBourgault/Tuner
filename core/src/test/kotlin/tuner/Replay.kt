@@ -7,9 +7,9 @@ import java.io.File
 fun main(args: Array<String>) {
     val take = Take(File(args[0])); val s = { n: Number -> n.toDouble() / SR }
     println("%.0f s of sound, %d marks".format(s(take.sound.size), take.lines.count { it.event?.startsWith("mark") == true }))
-    for (p in take.parts.filter { it.listening.what in listOf("string", "free") }) {
+    for (p in take.parts.filter { it.listening.what in listOf("string", "free", "instrument") }) {
         val l = p.listening; val byEar = l.byEar
-        println("\n${l.step?.let { Notes.name(it.midi) + " string ${it.string} of ${it.strings}" + if (byEar) ", matched to ${l.reference}" else "" } ?: "free"}  %.1f-%.1f s".format(s(p.from), s(p.to)))
+        println("\n${l.step?.let { Notes.name(it.midi) + " string ${it.string} of ${it.strings}" + if (byEar) ", matched to ${l.reference}" else "" } ?: l.instrument?.label ?: "free"}  %.1f-%.1f s".format(s(p.from), s(p.to)))
         p.events.forEach { println("   %.1f s  %s".format(s(it.at), it.event ?: it.listening)) }
         fun useful(v: StringView?) = v != null && (if (byEar) v.unison != null && v.tuning.sounding else v.tuning.sounding && v.tuning.cents != null)
         val now = take.replay(p); var i = 0; var live: StringView? = null

@@ -106,13 +106,33 @@ class AppModelTest {
         n.tunePiano(learned("l")); n.beginTuning(true); n.endRoughPass(); repeat(8) { n.skipKey() }; n.pitchDone(); assertEquals(Place.TUNE_INTRO, z().place); n.beginTuning(); assertEquals(Pass.FINE, z().piano!!.run!!.pass); assertEquals(PlanStep(41, 1, 3), z().step)
     }
 
+    @Test fun eachInstrumentKeepsItsOwnAAndIsRecorded() {
+        fun play(m: AppModel, midi: Int, a4: Double) { val f = a4 * 2.0.pow((midi - 69) / 12.0); val x = FloatArray(72000) { i -> val t = i / 48000.0 - 0.3; if (t < 0) 0f else (1..6).sumOf { k -> 0.06 / k * exp(-t * k) * sin(2 * PI * k * f * t) }.toFloat() }; for (i in x.indices step 1024) m.hear(x.copyOfRange(i, min(i + 1024, x.size))) }
+        val m = AppModel(app); val s = { m.state.value }; m.record(true); m.tuneInstrument(Instrument.VIOLIN); assertEquals(440.0, s().a4Hz, 0.0); m.setInstrumentA4(442.0)
+        play(m, 62, 442.0); assertEquals(62, s().tuning.midi); assertEquals(0.0, s().tuning.cents!!, 1.0); m.chooseString(55); assertTrue(s().tuning.locked); assertNull(s().tuning.cents); m.chooseString(null); play(m, 76, 442.0); val last = s().tuning; assertEquals(76, last.midi)
+        m.up(); assertEquals(Place.MENU, s().place); m.record(false); m.tuneInstrument(Instrument.GUITAR); assertEquals("the violin's A is its own", 440.0, s().a4Hz, 0.0); m.up()
+        val n = AppModel(app); n.tuneInstrument(Instrument.VIOLIN); assertEquals(442.0, n.state.value.a4Hz, 0.0); n.freeTuning(); assertEquals("and not the piano's", 440.0, n.state.value.a4Hz, 0.0)
+        val take = Take(java.io.File(app.noBackupFilesDir, "takes").listFiles()!!.single()); assertEquals(last, take.replay(take.parts.single { it.listening.what == "instrument" }).last().second.tuning); n.deleteTakes()
+    }
+
+    @Test fun aToneIsNeverMistakenForAString() {
+        fun sine(hz: Double) = FloatArray(1024 * 60) { (0.1 * sin(2 * PI * hz * it / 48000)).toFloat() }
+        fun AppModel.hears(x: FloatArray) { for (i in x.indices step 1024) hear(x.copyOfRange(i, i + 1024)) }
+        val m = AppModel(app); val s = { m.state.value }; m.tuneInstrument(Instrument.GUITAR); m.hears(FloatArray(1024 * 10)); m.playTone(45); assertTrue(s().quiet); assertEquals(45, s().tone); m.hears(sine(110.0)); assertNull(s().tuning.cents)
+        m.setInstrumentA4(442.0); assertEquals("goes on at the new pitch", 45, s().tone)
+        m.playTone(null); assertNull(s().tone); assertFalse(s().quiet); m.hears(sine(110.5).copyOf(1024 * 15)); assertNull("the end of its own note", s().tuning.cents); m.hears(sine(110.5)); assertEquals(45, s().tuning.midi)
+        m.playTone(40); m.chooseString(45); assertNull("its letter ends the tone", s().tone); m.chooseString(null); m.playTone(40); assertTrue(m.back()); assertNull(s().tone)
+        m.tuneInstrument(Instrument.VIOLIN); assertTrue(s().bowed); m.playWithBow(false); m.up(); assertFalse(AppModel(app).also { it.tuneInstrument(Instrument.VIOLIN) }.state.value.bowed); m.tuneInstrument(Instrument.GUITAR); assertFalse(s().bowed)
+        m.freeTuning(); m.hold(57); m.playTone(57); m.step(1); assertEquals("the tone follows the note", 58, s().tone); m.playTone(null); assertNull(s().tone); assertEquals(58, s().tuning.midi); m.home()
+    }
+
     @Test fun measuringAgainEndsTheTuningUnderWay() {
         val m = AppModel(app); m.tunePiano(learned("r")); m.beginTuning(); m.stringDone(Outcome.ACCEPTED); m.measureAgain(m.state.value.piano!!)
         val p = AppModel(app).state.value.pianos.single(); assertNull(p.run); assertEquals(1, p.runs.single().results.size)
     }
 
     @Test fun backWalksTheWizardAndStopsAtHome() {
-        val m = AppModel(app); m.addPiano(); assertTrue(m.back()); assertEquals(Place.HOME, m.state.value.place); assertFalse(m.back())
+        val m = AppModel(app); m.addPiano(); assertTrue(m.back()); assertEquals(Place.HOME, m.state.value.place); assertTrue(m.back()); assertEquals(Place.MENU, m.state.value.place); assertFalse(m.back())
         assertTrue("nothing saved before it has a name", AppModel(app).state.value.pianos.isEmpty())
     }
 }

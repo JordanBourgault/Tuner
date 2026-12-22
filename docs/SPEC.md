@@ -166,6 +166,14 @@ The live reading is pointed at the string and not at its target, so it is fine a
   second, by 8 c at the fade and by 5 c as the damper fell. The same recording now reads within 1 c throughout.
 - [x] A string that beats by itself (A6 left, 2.5 c) is learned while it sounds alone and set aside. A third string sounding gives a
   warning and no direction. Not yet tried live.
+- [x] Screens: a bar with "Main menu" over every screen but the menu itself; keys and notes are chosen on a drawn keyboard that shows what is
+  tuned and skipped; the big button says what comes next; readings are large enough for the music desk.
+- [x] Guitar, violin and ukulele: a plain tuner each, from a main menu one level above the pianos. Equal temperament, within 5 c, A4 kept
+  per instrument (415-466 Hz). Any string is recognised, or its letter is tapped and it is found up to 6 semitones off. Plucked strings
+  are read from their fundamental, 0.15 s after the pluck, until a hand stops them; bowed ones (violin, a choice) from the whole sound.
+  Checked on two recordings of a ukulele; guitar and violin only on simulated strings.
+- [x] Hearing a note: the strings of the instruments, and any note in free tuning (on the piano's curve when there is one). Carried by its
+  overtones, as a phone's speaker gives little below 300 Hz. The microphone rests meanwhile. Heard and approved on the phone.
 - [x] Step 4, rough pass (built, not yet used at a piano)
 
 Build: `JAVA_HOME=~/.local/opt/jdk-21 ./gradlew :engine:test :core:test :app:testDebugUnitTest :app:assembleDebug`

@@ -1,5 +1,6 @@
 package tuner.app
 
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.layout.*
 import androidx.compose.material3.*
@@ -10,6 +11,7 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardCapitalization
@@ -24,14 +26,20 @@ import kotlin.math.roundToInt
 fun DetailsScreen(p: Piano, onEdit: ((Piano) -> Piano) -> Unit, onNext: () -> Unit) = Page("Your piano", { BigButton("Next", p.name.isNotBlank(), onNext) }) {
     OutlinedTextField(p.name, { v -> onEdit { it.copy(name = v.take(60)) } }, Modifier.fillMaxWidth(), label = { Text("Name") }, singleLine = true, keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Sentences))
     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-        for ((type, label) in listOf(PianoType.GRAND to "Grand", PianoType.UPRIGHT to "Upright")) FilterChip(p.type == type, { onEdit { it.copy(type = type) } }, { Text(label) })
+        for ((type, label) in listOf(PianoType.GRAND to "Grand", PianoType.UPRIGHT to "Upright")) {
+            val chosen = p.type == type
+            OutlinedCard({ onEdit { it.copy(type = type) } }, Modifier.weight(1f).semantics { selected = chosen }, colors = CardDefaults.cardColors(if (chosen) PianoLook.card else MaterialTheme.colorScheme.surface),
+                border = BorderStroke(if (chosen) 2.dp else 1.dp, if (chosen) PianoLook.bright else MaterialTheme.colorScheme.outline)) {
+                Column(Modifier.fillMaxWidth().padding(12.dp), Arrangement.spacedBy(8.dp), Alignment.CenterHorizontally) { PianoPicture(type, Modifier.size(96.dp, 84.dp)); Text(label, style = MaterialTheme.typography.titleMedium) }
+            }
+        }
     }
     Stepper("Pitch of A4", hz(p.a4Hz), { onEdit { it.copy(a4Hz = (it.a4Hz - 0.5).coerceAtLeast(AppModel.A4_LOW)) } }, { onEdit { it.copy(a4Hz = (it.a4Hz + 0.5).coerceAtMost(AppModel.A4_HIGH)) } })
     Quiet("440 is the usual choice. If your piano already sits a little higher or lower, the app will offer that pitch in a moment.")
 }
 
 @Composable
-fun LayoutScreen(p: Piano, onEdit: ((Piano) -> Piano) -> Unit, onNext: () -> Unit) = Page("How many strings per key?", { BigButton("Next", onClick = onNext) }) {
+fun LayoutScreen(p: Piano, onEdit: ((Piano) -> Piano) -> Unit, onNext: () -> Unit, onPrevious: () -> Unit = {}) = Page("How many strings per key?", { BigButton("Next", onClick = onNext); TextButton(onPrevious) { Text("Previous step") } }) {
     val l = p.layout
     Text("Open the lid and look at the tuning pins or where the hammers strike. The lowest keys have one thick string, the next ones two, and the rest three.")
     Stepper("Last key with one string", noteName(l.lastSingle), { onEdit { it.copy(layout = l.copy(lastSingle = (l.lastSingle - 1).coerceAtLeast(20))) } }, { onEdit { it.copy(layout = l.copy(lastSingle = (l.lastSingle + 1).coerceAtMost(l.lastDouble))) } })
@@ -66,7 +74,7 @@ fun PitchScreen(state: AppState, onSkip: () -> Unit, onRestart: () -> Unit, onA4
     if (next != null) Page("Where does it stand?", { TextButton(onSkip) { Text("Skip this key") } }) {
         Text("Play each key once and let it ring. No mutes needed.")
         BigNote(next, "Key ${state.heard.size + 1} of ${PitchCheck.NOTES.size}")
-        LinearProgressIndicator({ state.heard.size / PitchCheck.NOTES.size.toFloat() }, Modifier.fillMaxWidth())
+        Progress(state.heard.size / PitchCheck.NOTES.size.toFloat(), Modifier.fillMaxWidth())
         state.heard.lastOrNull()?.let { h -> Quiet(noteName(h.midi) + ": " + (h.cents?.let { "%+d cents".format(it.roundToInt()).replace('-', '−') } ?: "skipped")) }
         if (state.microphone == MicrophoneState.FAILED) NoMicrophone(onRetry)
     } else {
@@ -131,9 +139,9 @@ fun SampleScreen(state: AppState, onAim: (Int) -> Unit, onDone: () -> Unit, onRe
 }
 
 @Composable
-fun ResultScreen(p: Piano, curve: Curve, onTune: () -> Unit, onFree: () -> Unit, onHome: () -> Unit) = Page(p.name, {
-    BigButton(if (p.run != null) "Go on tuning" else "Tune this piano", onClick = onTune)
-    Row { TextButton(onFree) { Text("Free tuning") }; TextButton(onHome) { Text("Your pianos") } }
+fun ResultScreen(p: Piano, curve: Curve, onTune: () -> Unit, onFree: () -> Unit) = Page(p.name, {
+    BigButton(if (p.run != null) "Continue tuning" else "Tune this piano", onClick = onTune)
+    TextButton(onFree) { Text("Free tuning") }
 }) {
     Text("This is your piano's own tuning. It is saved.", style = MaterialTheme.typography.titleMedium)
     CurvePicture(curve)

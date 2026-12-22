@@ -1,10 +1,9 @@
 package tuner.app
 
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.toggleable
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -14,6 +13,7 @@ import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
@@ -94,48 +94,63 @@ private const val CLOSE_CENTS = 3.0
 
 /** The middle is the first string of the key, the needle the one being turned. */
 @Composable
-private fun UnisonMeter(v: StringView, rough: Boolean) {
+private fun UnisonMeter(v: StringView, rough: Boolean, tall: Boolean) {
     val u = v.unison?.takeIf { !it.another }; val one = u != null && if (rough) u.apart < Raise.TOLERANCE else u.together && v.beating != true
     val colour = if (u == null) MaterialTheme.colorScheme.onSurfaceVariant else if (one) InTune else Off
     Column(Modifier.fillMaxWidth().alpha(if (v.tuning.sounding && !v.unisonOld || u == null) 1f else 0.55f), horizontalAlignment = Alignment.CenterHorizontally) {
         Row(Modifier.widthIn(max = 480.dp).fillMaxWidth(), Arrangement.SpaceBetween) { Quiet("flat"); Quiet("left string"); Quiet("sharp") }
-        Meter(u?.let { if (one && !rough) 0.0 else if (it.side == 0) it.apart else it.side * it.apart }, colour, if (rough) Raise.TOLERANCE else Unison.TOGETHER_CENTS, u != null && !one && u.side == 0, v.trail)
-        Text(if (u == null) "–" else if (one && !rough) "together" else "%.1f cents apart".format(u.apart), fontSize = 28.sp, color = colour)
+        Meter(u?.let { if (one && !rough) 0.0 else if (it.side == 0) it.apart else it.side * it.apart }, colour, if (rough) Raise.TOLERANCE else Unison.TOGETHER_CENTS, u != null && !one && u.side == 0, v.trail, if (tall) 104.dp else 72.dp)
+        Text(if (u == null) "–" else if (one && !rough) "together" else "%.1f cents apart".format(u.apart), fontSize = if (tall) 36.sp else 28.sp, color = colour)
     }
 }
 
+/** Where the big button leads. */
+private fun nextText(s: PlanStep, next: PlanStep?) = when { next == null || next == s -> "That was the last one"; next.midi == s.midi -> "Next: ${stringName(next)}"; else -> "Next: ${noteName(next.midi)}" }
+
+/** On to the next string: filled when this one is done, outlined when it would be left as it is. */
 @Composable
-fun TuneScreen(state: AppState, onDone: (Outcome) -> Unit, onBack: () -> Unit, onJump: (Int) -> Unit, onAlone: (Boolean) -> Unit, onRetry: () -> Unit) {
+private fun Forward(text: String, next: String, enabled: Boolean = true, done: Boolean = true, onClick: () -> Unit) {
+    val body: @Composable RowScope.() -> Unit = { Column(horizontalAlignment = Alignment.CenterHorizontally) { Text(text, fontSize = 17.sp); Text(next, style = MaterialTheme.typography.bodySmall) } }
+    val size = Modifier.fillMaxWidth().heightIn(min = 60.dp)
+    if (done) Button(onClick, size, enabled, content = body) else OutlinedButton(onClick, size, enabled, content = body)
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+fun TuneScreen(state: AppState, onDone: (Outcome) -> Unit, onBack: () -> Unit, onChoose: () -> Unit, onAlone: (Boolean) -> Unit, onRetry: () -> Unit) {
     val p = state.piano!!; val s = state.step ?: return; val v = state.string; val run = p.run ?: return
     val rough = run.pass == Pass.ROUGH; val tolerance = StringTuner.tolerance(s.midi, rough)
     val plan = remember(p.layout, run.pass) { p.plan }
     val done = remember(run, plan) { run.keysDone(plan) }
     val byEar = s.byEar && !state.alone
-    var choosing by remember { mutableStateOf(false) }
     val warn = v.hint == Hint.STUCK || v.hint == Hint.TOO_SHARP || v.hint == Hint.NOT_HEARD || v.hint == Hint.ODD_KEY
+    // read from the music desk, both hands on the lever: as large as the phone allows
+    val tall = LocalConfiguration.current.screenHeightDp >= 700
     Page("", {
-        if (byEar) BigButton(if (rough) "Near enough" else "They sound as one") { onDone(Outcome.BY_EAR) }
-        else BigButton("Next", v.phase == Phase.READY) { onDone(Outcome.TUNED) }
-        Row(Modifier.fillMaxWidth(), Arrangement.SpaceBetween) {
-            Small("Back", plan.first() != s, onBack)
-            if (s.byEar) Small(if (state.alone) "By ear" else "Check alone") { onAlone(!state.alone) }
-            else Small("Good enough", v.tuning.cents != null && v.phase != Phase.READY) { onDone(Outcome.ACCEPTED) }
-            Small("Skip") { onDone(Outcome.SKIPPED) }
-            Small("Keys") { choosing = true }
+        val next = nextText(s, run.next(plan, s))
+        if (byEar) Forward(if (rough) "Near enough" else "They sound as one", next) { onDone(Outcome.BY_EAR) }
+        else if (v.phase == Phase.READY) Forward("Done", next) { onDone(Outcome.TUNED) }
+        else Forward("Accept as it is", next, v.tuning.cents != null, false) { onDone(Outcome.ACCEPTED) }
+        FlowRow(Modifier.fillMaxWidth(), Arrangement.SpaceBetween) {
+            Small("‹ Previous string", plan.first() != s, onBack)
+            if (s.byEar) Small(if (state.alone) "Match by ear" else "Check alone") { onAlone(!state.alone) }
+            Small(if (s.string == 1) "Skip key ›" else "Skip string ›") { onDone(Outcome.SKIPPED) }
         }
     }) {
-        LinearProgressIndicator({ done.size / 88f }, Modifier.fillMaxWidth().semantics { contentDescription = "${done.size} of 88 keys tuned" })
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Progress(done.size / 88f, Modifier.weight(1f)); Spacer(Modifier.width(12.dp)); Text("${done.size} of 88 keys", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
         Row(Modifier.fillMaxWidth(), Arrangement.SpaceBetween, Alignment.CenterVertically) {
-            Column { Text(noteName(s.midi), fontSize = 72.sp, lineHeight = 76.sp, fontWeight = FontWeight.Light); Text(stringName(s), style = MaterialTheme.typography.titleLarge) }
+            Column(Modifier.clickable(onClickLabel = "Choose a key", onClick = onChoose)) { Text(noteName(s.midi), fontSize = 72.sp, lineHeight = 76.sp, fontWeight = FontWeight.Light); Text(stringName(s), style = MaterialTheme.typography.titleLarge) }
             WedgePicture(s, state.alone)
         }
         Text(wedgeText(s, state.alone))
         val c = v.tuning.cents
-        if (byEar) UnisonMeter(v, rough) else Column(Modifier.fillMaxWidth().alpha(if (v.tuning.sounding || c == null) 1f else 0.55f), horizontalAlignment = Alignment.CenterHorizontally) {
+        if (byEar) UnisonMeter(v, rough, tall) else Column(Modifier.fillMaxWidth().glow(v.phase == Phase.READY && v.tuning.sounding).alpha(if (v.tuning.sounding || c == null) 1f else 0.55f), horizontalAlignment = Alignment.CenterHorizontally) {
             val colour = if (c == null) MaterialTheme.colorScheme.onSurfaceVariant else if (abs(c) <= tolerance) InTune else Off
-            Meter(c, colour, tolerance); Text(centsText(v.tuning) + if (c != null) " cents" else "", fontSize = 28.sp, color = colour)
+            Meter(c, colour, tolerance, height = if (tall) 104.dp else 72.dp); Text(centsText(v.tuning) + if (c != null) " cents" else "", fontSize = if (tall) 40.sp else 28.sp, color = colour)
         }
-        Text(instruction(s, v, state.alone, rough), Modifier.fillMaxWidth(), style = MaterialTheme.typography.titleLarge, color = if (warn) Off else if (v.phase != Phase.TUNE && !byEar) InTune else MaterialTheme.colorScheme.onSurface)
+        Text(instruction(s, v, state.alone, rough), Modifier.fillMaxWidth(), style = if (tall) MaterialTheme.typography.headlineSmall else MaterialTheme.typography.titleLarge, color = if (warn) Off else if (v.phase != Phase.TUNE && !byEar) InTune else MaterialTheme.colorScheme.onSurface)
         if (!byEar && v.phase == Phase.BLOWS) Quiet("Firm strikes: ${minOf(v.blows, StringTuner.BLOWS)} of ${StringTuner.BLOWS}")
         if (rough && !byEar) v.found?.let { f ->
             val aim = v.aim.roundToInt()
@@ -159,7 +174,6 @@ fun TuneScreen(state: AppState, onDone: (Outcome) -> Unit, onBack: () -> Unit, o
         if (s.midi >= 84 && !byEar) Quiet("Strings this short ring only briefly. Play the octave below with it and trust your ear if it disagrees.")
         if (state.microphone == MicrophoneState.FAILED) NoMicrophone(onRetry)
     }
-    if (choosing) KeyChooser(done, run.skipped(plan).map { it.midi }.toSet(), s.midi, { choosing = false }) { choosing = false; onJump(it) }
 }
 
 @Composable
@@ -186,19 +200,10 @@ private fun WedgePicture(s: PlanStep, alone: Boolean) {
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun KeyChooser(done: Set<Int>, skipped: Set<Int>, now: Int, onClose: () -> Unit, onKey: (Int) -> Unit) = AlertDialog(onClose, { TextButton(onClose) { Text("Close") } }, title = { Text("Go to a key") }, text = {
-    Column(Modifier.verticalScroll(rememberScrollState())) {
-        Quiet("✓ tuned, – skipped. Tuning a key's first string again means matching its others again.")
-        FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) { for (m in KEYS) FilterChip(m == now, { onKey(m) }, { Text(noteName(m) + if (m in done) " ✓" else if (m in skipped) " –" else "") }) }
-    }
-})
-
-@OptIn(ExperimentalLayoutApi::class)
-@Composable
-fun TuneEndScreen(p: Piano, onJump: (Int) -> Unit, onEnd: () -> Unit, onHome: () -> Unit) {
+fun TuneEndScreen(p: Piano, onJump: (Int) -> Unit, onEnd: () -> Unit) {
     val run = p.run ?: return
     val rough = run.pass == Pass.ROUGH; val plan = p.plan; val skipped = run.skipped(plan).map { it.midi }.distinct(); val done = run.keysDone(plan).size
-    Page(if (rough) "The rough pass is done" else if (skipped.isEmpty()) "Every key is tuned" else "$done of 88 keys tuned", { BigButton(if (rough) "Check the pitch again" else "Finish this tuning", onClick = onEnd); TextButton(onHome) { Text("Later") } }) {
+    Page(if (rough) "The rough pass is done" else if (skipped.isEmpty()) "Every key is tuned" else "$done of 88 keys tuned", { BigButton(if (rough) "Check the pitch again" else "Finish this tuning", onClick = onEnd) }) {
         if (skipped.isNotEmpty()) {
             Text("You skipped these. Tap one to go back to it.")
             FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) { for (m in skipped) AssistChip({ onJump(m) }, { Text(noteName(m)) }) }

@@ -3,6 +3,7 @@ package tuner.app
 import android.app.Application
 import android.content.Context
 import android.content.pm.ApplicationInfo
+import android.media.AudioManager
 import android.os.Build
 import androidx.core.content.edit
 import androidx.lifecycle.AndroidViewModel
@@ -18,8 +19,8 @@ import java.util.UUID
 
 enum class MicrophoneState { OFF, RAW, PROCESSED, FAILED }
 
-/** Where the user is. The learn wizard's steps are in the order they are walked. */
-enum class Place(val listens: Boolean = false) { HOME, FREE(true), DETAILS, LAYOUT, PITCH(true), SAMPLE(true), RESULT, TUNE_INTRO, TUNE(true), TUNE_END }
+/** Where the user is: MENU is the main menu, HOME the pianos. The learn wizard's steps are in the order they are walked. */
+enum class Place(val listens: Boolean = false) { MENU, INSTRUMENT(true), HOME, FREE(true), DETAILS, LAYOUT, PITCH(true), SAMPLE(true), RESULT, TUNE_INTRO, TUNE(true), TUNE_END }
 
 /** Debug recording under way. */
 data class Recording(val seconds: Int = 0, val marks: Int = 0, val failure: String? = null)
@@ -27,7 +28,13 @@ data class Recording(val seconds: Int = 0, val marks: Int = 0, val failure: Stri
 data class Takes(val count: Int = 0, val bytes: Long = 0)
 
 data class AppState(
-    val place: Place = Place.HOME,
+    val place: Place = Place.MENU,
+    /** The one being tuned, other than a piano; its string and reading are in [tuning]. */
+    val instrument: Instrument? = null,
+    val bowed: Boolean = false,
+    /** The note the phone plays now, instead of listening. */
+    val tone: Int? = null,
+    val volumeOff: Boolean = false,
     val pianos: List<Piano> = emptyList(),
     /** The piano being learned or played; null in free tuning without one. */
     val piano: Piano? = null,
@@ -56,7 +63,10 @@ data class AppState(
     val takes: Takes = Takes(),
     /** Which build this is. */
     val version: String = "",
-)
+) {
+    /** The microphone rests. */
+    val quiet get() = tone != null
+}
 
 class AppModel(app: Application) : AndroidViewModel(app) {
     private val saved = app.getSharedPreferences("settings", Context.MODE_PRIVATE)
@@ -69,11 +79,15 @@ class AppModel(app: Application) : AndroidViewModel(app) {
     // Fed by the microphone's thread, changed by the screen's: every access holds [ears].
     private val ears = Any()
     private var tuner: FreeTuner? = null
+    private var instrumentTuner: InstrumentTuner? = null
     private var check: PitchCheck? = null
     private var sampler: StringSampler? = null
     private var stringTuner: StringTuner? = null
     private var take: TakeWriter? = null
 
+    private val speaker = Speaker()
+    /** Samples still to ignore: the end of the phone's own note, which would read as perfectly in tune. */
+    private var deaf = 0
     private val microphone: Microphone = Microphone(::hear) { stopListening(); _state.update { it.copy(microphone = MicrophoneState.FAILED) } }
 
     fun listen() {
@@ -83,13 +97,13 @@ class AppModel(app: Application) : AndroidViewModel(app) {
         note("microphone ${_state.value.microphone}")
     }
     fun stopListening() { microphone.stop(); note("microphone stopped") }
-    override fun onCleared() { microphone.stop(); synchronized(ears) { take?.close(); take = null } }
+    override fun onCleared() { microphone.stop(); speaker.stop(); synchronized(ears) { take?.close(); take = null } }
 
     // ---- Debug recording ----
 
     private fun takes() = takesFolder.listFiles { f -> f.isDirectory }.orEmpty().let { l -> Takes(l.size, l.sumOf { t -> t.listFiles().orEmpty().sumOf { it.length() } }) }
 
-    /** From the home screen only, so that a recording always starts before anything is listened for. */
+    /** From the main menu only, so that a recording always starts before anything is listened for. */
     fun record(on: Boolean) = synchronized(ears) {
         take?.close(); take = null
         if (on && _state.value.canRecord) {
@@ -106,12 +120,15 @@ class AppModel(app: Application) : AndroidViewModel(app) {
 
     /** Sound from the microphone goes to whoever is on screen. */
     fun hear(samples: FloatArray): Unit = synchronized(ears) {
+        if (_state.value.quiet) return // it would hear itself, and be delighted
+        if (deaf > 0) { deaf -= samples.size; return }
         take?.let { t ->
             t.sound(samples)
             val seconds = (t.samples / Microphone.RATE).toInt()
             _state.value.recording?.let { r -> if (r.seconds != seconds || r.failure != t.failure) _state.update { it.copy(recording = r.copy(seconds = seconds, failure = t.failure)) } }
         }
         tuner?.let { t -> val now = t.push(samples); if (now != _state.value.tuning) take?.line(tuning = now); _state.update { it.copy(tuning = now) } }
+        instrumentTuner?.let { t -> val now = t.push(samples); if (now != _state.value.tuning) { take?.line(tuning = now); _state.update { it.copy(tuning = now) } } }
         stringTuner?.let { t -> val now = t.push(samples); if (now != _state.value.string) take?.line(string = now); if (now != _state.value.string) _state.update { it.copy(string = now) } }
         check?.let { c ->
             c.push(samples)
@@ -129,25 +146,31 @@ class AppModel(app: Application) : AndroidViewModel(app) {
     // ---- Going places ----
 
     private fun go(place: Place, change: (AppState) -> AppState = { it }) = synchronized(ears) {
-        tuner = null; check = null; sampler = null; stringTuner = null
-        _state.update { change(it).copy(place = place) }
+        speaker.stop(); if (_state.value.tone != null) deaf = AFTER_TONE
+        tuner = null; instrumentTuner = null; check = null; sampler = null; stringTuner = null
+        _state.update { change(it).copy(place = place, tone = null) }
         val s = _state.value
         note("place $place")
         if (!place.listens) listening(Listening("nothing"))
         when (place) {
             Place.FREE -> tuner = FreeTuner(Microphone.RATE).apply { a4Hz = s.a4Hz; curve = s.curve }.also { t -> _state.update { it.copy(tuning = t.state) }; listening(Listening("free", s.a4Hz, midi = Take.ON_CURVE.takeIf { s.curve != null })) }
+            Place.INSTRUMENT -> instrumentTuner = InstrumentTuner(s.instrument!!, Microphone.RATE).apply { a4Hz = s.a4Hz; bowed = s.bowed }.also { t -> _state.update { it.copy(tuning = t.state) }; listening(Listening("instrument", s.a4Hz, instrument = s.instrument, bowed = s.bowed)) }
             Place.PITCH -> restartCheck()
             Place.SAMPLE -> { _state.update { it.copy(justSampled = null) }; aim(s.piano!!.missing.firstOrNull() ?: Curve.SAMPLED.first()) }
             else -> {}
         }
     }
 
+    fun mainMenu() = go(Place.MENU) { it.copy(instrument = null, piano = null, curve = null) }
+    /** One step up: from a piano's screens to the pianos, from there and from the other instruments to the main menu. */
+    fun up() = if (_state.value.place == Place.HOME || _state.value.place == Place.INSTRUMENT) mainMenu() else home()
     fun home() = go(Place.HOME) { it.copy(piano = null, curve = null, pianos = store.all()) }
 
     /** Back one step; false when there is nowhere to go back to. */
     fun back(): Boolean {
         when (_state.value.place) {
-            Place.HOME -> return false
+            Place.MENU -> return false
+            Place.HOME, Place.INSTRUMENT -> mainMenu()
             Place.LAYOUT -> go(Place.DETAILS)
             Place.PITCH -> if (_state.value.piano?.runs.isNullOrEmpty()) go(Place.LAYOUT) else home()
             Place.SAMPLE -> go(Place.PITCH)
@@ -159,17 +182,39 @@ class AppModel(app: Application) : AndroidViewModel(app) {
 
     fun freeTuning(p: Piano? = null) = go(Place.FREE) { it.copy(piano = p, curve = p?.curve(), a4Hz = p?.a4Hz ?: saved.getFloat("a4", 440f).toDouble()) }
 
+    // ---- Guitar, violin, ukulele ----
+
+    private fun a4Of(i: Instrument) = "a4-${i.name}"
+    fun tuneInstrument(i: Instrument) = go(Place.INSTRUMENT) { it.copy(instrument = i, piano = null, curve = null, a4Hz = saved.getFloat(a4Of(i), 440f).toDouble(), bowed = i == Instrument.VIOLIN && saved.getBoolean("bowed", true)) }
+    /** Listen for one string only, by its note; null for all. */
+    fun chooseString(midi: Int?) { playTone(null); instrument { only = midi } }
+    fun playWithBow(on: Boolean) { saved.edit { putBoolean("bowed", on) }; instrument { bowed = on } }
+    /** Play the note of [midi] until told otherwise: on a piano's curve where there is one. The tuner rests meanwhile. */
+    fun playTone(midi: Int?) = synchronized(ears) {
+        val s = _state.value; if (midi == s.tone && midi == null) return
+        if (midi == null) { speaker.stop(); deaf = AFTER_TONE } else speaker.play(s.curve?.let { Tone.ofPiano(midi, it) } ?: Tone.ofString(midi, s.a4Hz))
+        note("tone ${midi ?: "off"}")
+        val volume = getApplication<Application>().getSystemService(AudioManager::class.java)?.getStreamVolume(AudioManager.STREAM_MUSIC)
+        _state.update { it.copy(tone = midi, volumeOff = volume == 0) }
+    }
+    fun setInstrumentA4(hz: Double) { val v = hz.coerceIn(A4_LOW, A4_HIGH); saved.edit { putFloat(a4Of(_state.value.instrument!!), v.toFloat()) }; instrument { a4Hz = v }; _state.value.tone?.let(::playTone) }
+    private fun instrument(what: InstrumentTuner.() -> Unit) = synchronized(ears) {
+        instrumentTuner?.let { t -> t.what(); _state.update { it.copy(tuning = t.state, a4Hz = t.a4Hz, bowed = t.bowed) }; listening(Listening("instrument", t.a4Hz, t.only, instrument = t.instrument, bowed = t.bowed, fresh = false)) }; Unit
+    }
+
     // ---- Free tuning ----
 
     fun setA4(hz: Double) {
         val v = hz.coerceIn(A4_LOW, A4_HIGH)
         saved.edit { putFloat("a4", v.toFloat()) }
-        tune { a4Hz = v }
+        tune { a4Hz = v }; _state.value.tone?.let(::playTone)
     }
     /** Hold on to the note shown, or let go. */
     fun toggleLock() = tune { lockedMidi = if (lockedMidi != null) null else state.midi }
+    /** Stay on [midi]. */
+    fun hold(midi: Int) { tune { lockedMidi = midi }; if (_state.value.tone != null) playTone(midi) }
     /** The next note up or down, and stay on it. */
-    fun step(by: Int) = tune { lockedMidi = ((lockedMidi ?: state.midi ?: 69) + by).coerceIn(KEYS) }
+    fun step(by: Int) = hold(((_state.value.tuning.midi ?: 69) + by).coerceIn(KEYS))
     private fun tune(what: FreeTuner.() -> Unit) = synchronized(ears) {
         tuner?.let { t -> t.what(); _state.update { it.copy(tuning = t.state, a4Hz = t.a4Hz) }; listening(Listening("free", t.a4Hz, t.lockedMidi, fresh = false)) }; Unit
     }
@@ -272,5 +317,5 @@ class AppModel(app: Application) : AndroidViewModel(app) {
     fun seeCurve(p: Piano) = go(Place.RESULT) { it.copy(piano = p, curve = p.curve()) }
     fun delete(p: Piano) { store.delete(p.id); home() }
 
-    companion object { const val A4_LOW = 415.0; const val A4_HIGH = 466.0 }
+    companion object { const val AFTER_TONE = Microphone.RATE * 2 / 5; const val A4_LOW = 415.0; const val A4_HIGH = 466.0 }
 }
