@@ -1,0 +1,147 @@
+# Piano tuner: V1 spec
+
+For one user: a pianist tuning and maintaining their own piano. Guidance over settings.
+Android, Kotlin, Jetpack Compose. No account, no network.
+
+## 1. Engine
+
+Reuse the engine of [Clavier Tuner](https://github.com/clavierhaus/clavier-tuner-foss) (Apache 2.0),
+commit `c070deca39ca8e16a34183ca48210bbeca2db703`. Take the packages `dsp`, `measure`, `tuning`, `settings`, `audio`.
+Leave its screens and `TuningController`; we write our own controller around our two wizards.
+Keep its LICENSE and copyright notices, mark the files we change, and don't use its name or branding.
+
+### Is it robust enough? Yes, with four rules
+
+Checked on a plain JVM with **simulated** strings. All 247 of its own tests that can run here passed.
+Its tests on real recordings could not run: the recordings are not published.
+The owner's own piano has since been recorded and is a permanent test (section 9).
+My tests are in `docs/engine-check/`.
+
+| Checked | Result |
+|---|---|
+| Note detection, all 88 keys, up to 45 c flat, quiet room | 87-88 of 88 correct |
+| Same, noisy room (10 dB) | 84-88 of 88 |
+| Pitch and inharmonicity of one string | median error 0.01 c and 0.1 % |
+| Live reading within 10 c of target | all 88 keys, none more than 0.5 c out |
+| Targets from 8 sampled notes, uneven small upright | median error 0.6 c bass, 0.4 c middle, 1.6 c treble (95 %: up to 5.3 c) |
+
+What it cannot do alone, and the rule that follows:
+
+1. **More than 50 c flat, every note is named as its neighbour and samples are refused.**
+   Given the piano's own pitch as reference, detection is right again (87-88 of 88).
+   *Rule: the pitch check always comes first and sets the detection reference.*
+2. **The fine reading goes blank from about 25 c off target.**
+   *Rule: show the coarse reading from note detection when far off, and the fine reading when close. One display, no mode.*
+3. **In the lowest octave the fundamental is sometimes misread by more than 1 c.**
+   *Rule: in the bass, judge pitch from the higher partials, never the fundamental.*
+4. **Extra samples hardly help** (treble median 1.64 c with 8 or with 11 notes plus A4).
+   *Rule: sample 8 notes plus A4 and stop. From C6 up, invite an octave check by ear.*
+
+## 2. Home
+
+Saved pianos, each with its last tuning date and progress. Actions: **Continue** (if unfinished),
+**Tune**, **Free tuning**, **Add piano**.
+
+## 3. Free tuning
+
+- Strike a note: name, cents flat/sharp, a needle, and a "steady" mark.
+- Lock the note, or step to the next one, by hand.
+- With a piano selected, targets come from its curve. Without one, equal temperament, and the screen says so.
+- Adjustable A4 (default 440 Hz).
+
+## 4. Learn wizard
+
+1. **Piano:** name, grand or upright, A4.
+2. **String layout:** highest 1-string note, highest 2-string note, first plain (not copper-wound) note.
+   Prefilled with typical values, with a picture of what to look for.
+3. **Pitch check:** play about 8 notes spread over the keyboard. No mutes needed.
+
+   | Average flatness | What happens |
+   |---|---|
+   | under 10 c | Go on |
+   | 10-40 c | Go on, and plan a rough pass before the fine one |
+   | over 40 c | Rough pass first on a generic curve, then come back here to sample |
+   | over 100 c | Same, with a warning: raise in stages, and consider a technician if strings are old or rusty |
+
+4. **Sample** C1, C2, C3, A3, C4, C5, C6, G6 and A4, one string each, others muted. Any order.
+   Accepted automatically when stable. A reading that doesn't fit its neighbours is asked for again.
+5. **Result:** the curve, in one picture and one sentence. Save.
+
+## 5. Tune wizard
+
+**The unit is the string, not the note.** Each screen answers: which key, which string, where the mute goes,
+which way to turn, when to stop.
+
+Order: from the first plain note up to C8, then from the bass break down to A0. Unisons are finished on each note
+before moving on. Targets don't depend on the order, so jumping around is always safe.
+
+Steps for a 3-string note, with one wedge (confirm this pattern at the piano):
+
+1. Wedge between centre and right. Tune the **left** string to the app.
+2. Wedge on the far side of the right string. Tune the **centre** to the left, by ear.
+3. Wedge out. Tune the **right** to the other two, by ear.
+
+2-string notes use the same idea; 1-string notes need no mute.
+
+**Next**
+- App-tuned string: lights up when the reading is steady within tolerance (default 1.5 c) *after* firm test blows.
+  The app asks for the blows, then reads again.
+- By-ear string: the user confirms. "Check this string" reads it alone, with the others muted.
+- Always available: back, skip (listed at the end), redo, jump to a note.
+
+**Wrong-pin guard:** if the pitch doesn't move while the user is turning, or another note moves,
+say "Stop: check the lever is on the right pin". This is the main way strings get broken.
+
+**Rough pass (pitch raise):** overshoot by a share of each note's flatness: middle 25 %, treble 30 %, bass 10 %,
+never beyond +30 c. Looser tolerance (5 c). Then a new pitch check before the fine pass.
+The engine already accepts a per-note offset (`targetOffsetCents`).
+
+**End:** skipped notes, then a quick re-check of a few early notes for drift.
+
+## 6. Saved data
+
+One JSON file per piano, so it can be backed up or shared by hand.
+
+- Piano: name, type, A4, string layout, notes
+- Samples: key, pitch, inharmonicity, date
+- Curve settings and engine version (targets are recomputed from samples, not stored as truth)
+- Sessions: date, pass (rough/fine), pitch check, state of each string, position
+
+Saved after every string.
+
+## 7. Not in V1
+
+Historical temperaments, stretch styles, app-tuned unisons as default, entropy optimisation, cloud, PDF reports, iOS.
+
+## 8. Build order
+
+1. **Free tuning** on the phone. Proves microphone, detection and reading on a real piano.
+2. **Learn wizard** and saving.
+3. **Tune wizard**, fine pass.
+4. **Rough pass** and wrong-pin guard.
+
+After step 1, record real notes from the piano (48 kHz WAV) and add them to the tests. Simulated strings don't
+have false beats, sympathetic ringing or a phone microphone's weak bass, so this is the biggest open risk.
+
+## 9. The owner's piano (grand, last tuned about 2 years ago, Galaxy S24+)
+
+From a private recording (`piano.aac`, not in this repository) of every A, all strings sounding, so each figure is an average of a note's strings.
+Compared with a curve computed from the same recording:
+
+- With A4 at 441.1 Hz, A1 to A7 all lie within about 7 c of the curve. At 440 Hz the middle is about 4-7 c sharp.
+  No rough pass is needed, so building it can wait until last.
+- **A0 is about 50 c below its target** and is named G#0 unless the note is held.
+- **A7 is not found by the engine at all.** `core/TopNotes` covers C7 to C8. A very soft A7 is still missed.
+- Fading notes were taken for their overtones, and key-release thumps for low notes. `core/FreeTuner` asks for a new
+  strike before it believes a new note.
+
+The live reading is pointed at the string and not at its target, so it is fine at any distance; rule 2 is solved.
+
+## 10. Status
+
+- [x] Step 1, free tuning: works on the phone at the piano
+- [x] Step 2, learn wizard and saving: built, tested with simulated strings. Not yet tried at the piano.
+- [ ] Step 3, tune wizard, fine pass
+- [ ] Step 4, rough pass and wrong-pin guard
+
+Build: `JAVA_HOME=~/.local/opt/jdk-21 ./gradlew :engine:test :core:test :app:testDebugUnitTest :app:assembleDebug`

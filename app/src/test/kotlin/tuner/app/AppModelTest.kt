@@ -1,0 +1,58 @@
+package tuner.app
+
+import android.app.Application
+import org.junit.Assert.*
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.RuntimeEnvironment
+import org.robolectric.annotation.Config
+import tuner.*
+import kotlin.math.*
+
+/** The whole learn wizard as a user walks it, with simulated strings for the microphone. */
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [36])
+class AppModelTest {
+    private val app: Application get() = RuntimeEnvironment.getApplication()
+    private fun strike(midi: Int, cents: Double, seconds: Double): FloatArray {
+        val f = 440 * 2.0.pow((midi - 69) / 12.0 + cents / 1200); val b = 2e-4 * exp(0.05 * max(0, midi - 45)); val r = java.util.Random(midi.toLong())
+        val ks = (1..(if (midi < 50) 16 else if (midi < 80) 7 else 3)).filter { it * f < 18000 }
+        return FloatArray((seconds * 48000).toInt()) { i -> val t = i / 48000.0 - 0.3
+            (0.0003 * (r.nextDouble() - .5) + if (t < 0) 0.0 else ks.sumOf { k -> 0.05 / k * exp(-t * (0.5 + 0.1 * k)) * sin(2 * PI * k * f * sqrt((1 + b * k * k) / (1 + b)) * t) }).toFloat() }
+    }
+
+    @Test fun learningAPianoFromStartToFinish() {
+        val m = AppModel(app); val s = { m.state.value }; val typical = Curve.typical(440.0)
+        m.addPiano(); m.editPiano { it.copy(name = " Grand ") }; m.detailsDone(); assertEquals(Place.LAYOUT, s().place)
+        m.layoutDone(); assertEquals(Place.PITCH, s().place)
+        m.skipKey()
+        for (k in PitchCheck.NOTES.drop(1)) m.hear(strike(k, 5.0 + typical.stretch(k), 1.4))
+        assertEquals(8, s().piano!!.pitchCheck.size); val v = PitchVerdict.of(s().piano!!.pitchCheck, 440.0)!!; assertEquals(5.0, v.average, 3.0)
+        m.useA4(v.suggestedA4!!); assertEquals(0.0, PitchVerdict.of(s().piano!!.pitchCheck, s().piano!!.a4Hz)!!.average, 1.5)
+        m.pitchDone(); assertEquals(Place.SAMPLE, s().place); assertEquals(24, s().sampling)
+        val first = strike(24, 0.0, 3.0); m.hear(first); assertEquals(StringSampler.Step.AGAIN, s().samplingStep); m.hear(first)
+        assertEquals(36, s().sampling)
+
+        // the phone dies here: a new app still has the piano, and goes on where it stopped
+        val n = AppModel(app); val z = { n.state.value }
+        val half = z().pianos.single(); assertEquals("Grand", half.name); assertFalse(half.learned)
+        n.continueLearning(half); assertEquals(Place.SAMPLE, z().place)
+        for (k in Curve.SAMPLED.drop(1)) { assertEquals(k, z().sampling); val x = strike(k, 0.0, 3.0); n.hear(x); n.hear(x) }
+        assertEquals(Place.RESULT, z().place); assertTrue(z().piano!!.learned)
+
+        // measured again: it goes on to the next string, and can be left at any time
+        n.measureAgain(z().piano!!); n.pitchDone(); assertEquals(24, z().sampling); n.hear(first); n.hear(first)
+        assertEquals(Place.SAMPLE, z().place); assertEquals(36, z().sampling); n.showResult(); assertEquals(Place.RESULT, z().place)
+
+        // tuned freely on its curve, a string on the curve reads zero
+        n.freeTuning(z().piano); val a4 = z().piano!!.a4Hz; assertEquals(a4, z().a4Hz, 0.0)
+        n.hear(strike(84, z().curve!!.stretch(84) + 1200 * log2(a4 / 440), 2.5)); assertEquals(84, z().tuning.midi); assertEquals(0.0, z().tuning.cents!!, 1.5)
+        n.home(); assertTrue(z().pianos.single().learned); n.delete(z().pianos.single()); assertTrue(AppModel(app).state.value.pianos.isEmpty())
+    }
+
+    @Test fun backWalksTheWizardAndStopsAtHome() {
+        val m = AppModel(app); m.addPiano(); assertTrue(m.back()); assertEquals(Place.HOME, m.state.value.place); assertFalse(m.back())
+        assertTrue("nothing saved before it has a name", AppModel(app).state.value.pianos.isEmpty())
+    }
+}

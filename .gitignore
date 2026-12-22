@@ -1,0 +1,10 @@
+.gradle/
+build/
+local.properties
+.idea/
+.kotlin/
+*.iml
+
+# Home recordings: this repository is public
+/piano.aac
+/core/src/test/resources/*.wav
