@@ -50,7 +50,7 @@ fun wedgeText(s: PlanStep, alone: Boolean): String = if (alone) "Mute the key's 
 /** The one thing to do now. */
 fun instruction(s: PlanStep, v: StringView, alone: Boolean): String = when {
     v.hint == Hint.NOT_HEARD -> "I can't hear ${noteName(s.midi)}. Check the key and the wedge."
-    s.byEar && !alone -> "Turn the ${stringName(s)} until the beating slows down and stops. Then strike firmly a few times and listen again."
+    s.byEar && !alone -> matching(s, v)
     v.hint == Hint.TOO_SHARP -> "Too sharp. Stop, and loosen."
     v.hint == Hint.STUCK -> "The pitch is not moving. Stop, and check the lever is on the right pin."
     v.phase == Phase.READY -> "In tune, and it holds."
@@ -61,6 +61,31 @@ fun instruction(s: PlanStep, v: StringView, alone: Boolean): String = when {
     v.hint == Hint.MOVED -> if (v.tuning.cents!! < 0) "It slipped. Tighten a little." else "It slipped. Loosen a little."
     v.tuning.cents!! < 0 -> "Flat. Tighten."
     else -> "Sharp. Loosen."
+}
+
+/** Which way to turn a string that is matched to the others. */
+private fun matching(s: PlanStep, v: StringView): String {
+    val u = v.unison; val name = stringName(s)
+    return when {
+        u == null -> "Play ${noteName(s.midi)} and let it ring. Turn the $name until the beating slows down and stops."
+        u.together && v.beating != true -> "I hear one pitch. Strike firmly a few times, then let your ear decide."
+        u.side == 0 && u.apart < CLOSE_CENTS -> "Very close. Turn the $name a hair. If the beating speeds up, go back."
+        u.side == 0 -> "I can't tell which way yet. Play again and let it ring."
+        else -> "The $name is ${if (u.side < 0) "flat. Tighten" else "sharp. Loosen"}${if (u.apart < CLOSE_CENTS) " a hair." else "."}"
+    }
+}
+private const val CLOSE_CENTS = 3.0
+
+/** The middle is the first string of the key, the needle the one being turned. */
+@Composable
+private fun UnisonMeter(v: StringView) {
+    val u = v.unison; val one = u != null && u.together && v.beating != true
+    val colour = if (u == null) MaterialTheme.colorScheme.onSurfaceVariant else if (one) InTune else Off
+    Column(Modifier.fillMaxWidth().alpha(if (v.tuning.sounding || u == null) 1f else 0.55f), horizontalAlignment = Alignment.CenterHorizontally) {
+        Row(Modifier.widthIn(max = 480.dp).fillMaxWidth(), Arrangement.SpaceBetween) { Quiet("flat"); Quiet("left string"); Quiet("sharp") }
+        Meter(u?.let { if (one) 0.0 else if (it.side == 0) it.apart else it.side * it.apart }, colour, Unison.TOGETHER_CENTS, u != null && !one && u.side == 0, v.trail)
+        Text(if (u == null) "–" else if (one) "together" else "%.1f cents apart".format(u.apart), fontSize = 28.sp, color = colour)
+    }
 }
 
 @Composable
@@ -89,13 +114,19 @@ fun TuneScreen(state: AppState, onDone: (Outcome) -> Unit, onBack: () -> Unit, o
         }
         Text(wedgeText(s, state.alone))
         val c = v.tuning.cents
-        if (!byEar) Column(Modifier.fillMaxWidth().alpha(if (v.tuning.sounding || c == null) 1f else 0.55f), horizontalAlignment = Alignment.CenterHorizontally) {
+        if (byEar) UnisonMeter(v) else Column(Modifier.fillMaxWidth().alpha(if (v.tuning.sounding || c == null) 1f else 0.55f), horizontalAlignment = Alignment.CenterHorizontally) {
             val colour = if (c == null) MaterialTheme.colorScheme.onSurfaceVariant else if (abs(c) <= StringTuner.tolerance(s.midi)) InTune else Off
             Meter(c, colour, StringTuner.tolerance(s.midi)); Text(centsText(v.tuning) + if (c != null) " cents" else "", fontSize = 28.sp, color = colour)
         }
         Text(instruction(s, v, state.alone), Modifier.fillMaxWidth(), style = MaterialTheme.typography.titleLarge, color = if (warn) Off else if (v.phase != Phase.TUNE && !byEar) InTune else MaterialTheme.colorScheme.onSurface)
         if (!byEar && v.phase == Phase.BLOWS) Quiet("Firm strikes: ${minOf(v.blows, StringTuner.BLOWS)} of ${StringTuner.BLOWS}")
-        if (byEar) Quiet(when (v.beating) { true -> "The app hears beating."; false -> "The app hears no beating. Your ear decides."; null -> "Let it ring for a few seconds and the app listens for beating too." })
+        if (byEar) Quiet(when {
+            v.unison?.together == true && v.beating != true -> "Slower beating than I can hear is still possible."
+            v.unison?.side == 0 -> "Let it ring as long as it will."
+            v.unison != null -> "If the beating speeds up as you turn, go the other way: trust your ear over the needle."
+            v.beating == true -> "The app hears beating."
+            else -> "The needle shows this string against the left one. Dots are the strikes before."
+        })
         if (s.midi >= 84 && !byEar) Quiet("Strings this short ring only briefly. Play the octave below with it and trust your ear if it disagrees.")
         if (state.microphone == MicrophoneState.FAILED) NoMicrophone(onRetry)
     }

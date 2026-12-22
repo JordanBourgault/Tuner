@@ -93,17 +93,20 @@ private fun Reading(t: Tuning) {
 private fun place(cents: Double): Float = (sign(cents) * sqrt(abs(cents).coerceAtMost(50.0) / 50.0)).toFloat()
 
 @Composable
-internal fun Meter(cents: Double?, colour: Color, tolerance: Double = TOLERANCE_CENTS) {
+internal fun Meter(cents: Double?, colour: Color, tolerance: Double = TOLERANCE_CENTS, eitherSide: Boolean = false, trail: List<Double> = emptyList()) {
     val at by animateFloatAsState(place(cents ?: 0.0), spring(stiffness = 300f), label = "needle")
     val line = MaterialTheme.colorScheme.outline
-    val said = if (cents == null) "No reading" else "${cents.roundToInt()} cents"
+    val said = if (cents == null) "No reading" else if (eitherSide) "${cents.roundToInt()} cents apart, side unknown" else "${cents.roundToInt()} cents"
     Canvas(Modifier.widthIn(max = 480.dp).fillMaxWidth().height(72.dp).semantics { contentDescription = said }) {
         val mid = size.width / 2; val half = mid - 8.dp.toPx(); val y = size.height / 2
         val band = place(tolerance) * half
         drawRect(InTune.copy(alpha = 0.22f), Offset(mid - band, y - 24.dp.toPx()), Size(2 * band, 48.dp.toPx()))
         drawLine(line, Offset(mid - half, y), Offset(mid + half, y), 2.dp.toPx())
         for (c in listOf(-50, -20, -10, -5, 0, 5, 10, 20, 50)) { val x = mid + place(c.toDouble()) * half; val h = (if (c == 0) 24 else 8).dp.toPx(); drawLine(line, Offset(x, y - h), Offset(x, y + h), 2.dp.toPx()) }
-        if (cents != null) drawLine(colour, Offset(mid + at * half, y - 30.dp.toPx()), Offset(mid + at * half, y + 30.dp.toPx()), 6.dp.toPx(), StrokeCap.Round)
+        trail.forEachIndexed { n, c -> drawCircle(colour.copy(alpha = 0.25f + 0.2f * (n + 3 - trail.size)), 5.dp.toPx(), Offset(mid + place(c) * half, y)) }
+        // how far is known, which way is not: a pale needle on both sides
+        if (cents != null && eitherSide) for (x in listOf(mid - at * half, mid + at * half)) drawLine(colour.copy(alpha = 0.45f), Offset(x, y - 30.dp.toPx()), Offset(x, y + 30.dp.toPx()), 6.dp.toPx(), StrokeCap.Round)
+        else if (cents != null) drawLine(colour, Offset(mid + at * half, y - 30.dp.toPx()), Offset(mid + at * half, y + 30.dp.toPx()), 6.dp.toPx(), StrokeCap.Round)
     }
 }
 

@@ -190,7 +190,10 @@ class AppModel(app: Application) : AndroidViewModel(app) {
         listenTo(step, false)
     }
     private fun listenTo(step: PlanStep, alone: Boolean) = synchronized(ears) {
-        stringTuner = StringTuner(step.midi, _state.value.curve!!).also { t -> _state.update { it.copy(step = step, alone = alone, string = t.view) } }
+        val byEar = step.byEar && !alone
+        // where the first string of the key was read: what the others are matched to
+        val reference = _state.value.piano?.run?.results?.firstOrNull { it.midi == step.midi && it.string == 1 }?.cents
+        stringTuner = StringTuner(step.midi, _state.value.curve!!, byEar, reference).also { t -> _state.update { it.copy(step = step, alone = alone, string = t.view) } }
     }
     fun checkAlone(on: Boolean) = listenTo(_state.value.step!!, on)
 

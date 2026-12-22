@@ -72,6 +72,52 @@ class TuneTest {
         }
     }
 
+    /** Two strings of a key, the second [off] from the first, sounding [gain] as loud. */
+    private fun two(m: Int, first: Double, off: Double, gain: Float = 0.7f) = struck(m, first).let { a -> val o = struck(m, first + off); FloatArray(a.size) { (a[it] + gain * o[it]) / 2 } }
+
+    @Test fun theSideOfABeatingStringIsNamed() {
+        for (m in listOf(29, 36, 48, 60, 72, 84, 96)) for (d in listOf(-20.0, -6.0, -3.0, 3.0, 6.0, 20.0)) {
+            val u = StringTuner(m, curve, true, 0.3).hear(two(m, 0.0, d)).unison!!
+            assertEquals(sign(d).toInt(), u.side, "$m, $d"); assertEquals(abs(d), u.apart, if (m < 36) 1.2 else 0.9, "$m, $d")
+        }
+    }
+
+    @Test fun theShortestStringsAreReadFarApartToo() { for (m in listOf(90, 96, 102, 106, 108)) for (d in listOf(-40.0, -35.0, -5.0, 5.0, 35.0, 40.0)) {
+        val a = short(m, 0.0); val o = short(m, d); val u = StringTuner(m, curve, true, 0.0).hear(FloatArray(a.size) { (a[it] + 0.7f * o[it]) / 2 }).unison
+        assertEquals(sign(d).toInt(), u?.side, "$m $d $u"); assertEquals(abs(d), u!!.apart, 1.0, "$m $d")
+    } }
+
+    @Test fun stringsTogetherAreCalledTogether() { for (m in listOf(29, 48, 60, 72, 84)) assertTrue(StringTuner(m, curve, true, 0.3).hear(two(m, 0.0, 0.0)).unison!!.together, "$m") }
+
+    @Test fun aFirstStringThatSlippedALittleDoesNotTurnTheArrowRound() { for (slip in listOf(-2.0, 2.0)) for (d in listOf(-8.0, 8.0)) assertEquals(sign(d).toInt(), StringTuner(60, curve, true, 0.0).hear(two(60, slip, d)).unison!!.side, "$slip $d") }
+
+    /** The owner's A's, each with a copy of itself a known way off. Harder than the wizard: all three strings sound, untuned, in both. */
+    @Test fun onARealPianoTheArrowIsNeverTheWrongWayRound() {
+        val c = Curve(441.1, KEYS.associateWith(::b)); var named = 0; var all = 0; val wrong = ArrayList<String>(); val seen = StringBuilder()
+        for ((m, w) in listOf(33 to (6.45 to 9.2), 45 to (9.5 to 12.0), 57 to (12.35 to 14.7), 69 to (14.95 to 17.3), 81 to (17.55 to 19.6), 93 to (19.95 to 21.5))) {
+            val t = FreeTuner().apply { curve = c; lockedMidi = m }; val lead = part(w.first - 0.6, w.second)
+            val reference = (0 until lead.size - 1024 step 1024).map { t.push(lead.copyOfRange(it, it + 1024)) }.filter { it.sounding && it.fine }.map { it.cents!! }.sorted().let { it[it.size / 2] }
+            val x = part(w.first, w.second)
+            // its own strings may already stand apart; a copy no further off than that has no right answer
+            val own = UnisonReader(m, c, reference).run { struck(); push(x); read() }; seen.append("[$m alone: $own] ")
+            for (d in listOf(-20.0, -8.0, -4.0, 4.0, 8.0, 20.0)) if (own == null || own.side == 0 || abs(d) > 1.5 * own.apart) for (gain in listOf(0.4f, 0.7f, 1f)) {
+                val r = 2.0.pow(d / 1200); val n = (x.size / max(r, 1.0)).toInt() - 700
+                val both = FloatArray(n) { i -> val p = (i + 600) * r; val k = p.toInt(); val f = (p - k).toFloat(); x[i] + gain * (if (k + 1 < x.size) x[k] * (1 - f) + x[k + 1] * f else 0f) }
+                val u = UnisonReader(m, c, reference).run { struck(); push(both); read() }
+                all++; if (u != null && u.side != 0) named++
+                seen.append("$m $d x$gain: ${u?.let { "%.1f/%d".format(it.apart, it.side) }}; ")
+                if (u != null && (u.side == -sign(d).toInt() || u.together)) wrong += "$m $d x$gain $u"
+            }
+        }
+        println("PIANO matched: side named $named of $all $seen"); assertEquals(emptyList(), wrong.toList()); assertTrue(named > all * 0.6, "$named of $all")
+    }
+
+    @Test fun matchingIsFollowedFromStrikeToStrikeAndNeverJudged() {
+        val t = StringTuner(60, curve, true, 0.0); for (d in listOf(-40.0, -12.0, -5.0)) t.hear(two(60, 0.0, d))
+        assertEquals(2, t.view.trail.size); assertEquals(-12.0, t.view.trail.last(), 1.0); assertEquals(null, t.view.hint); assertEquals(Phase.TUNE, t.view.phase)
+        assertNull(StringTuner(60, curve, true, null).hear(two(60, 0.0, -5.0)).unison, "nothing to compare with")
+    }
+
     @Test fun thePlanCoversEveryStringOnceAndMutesTheRightOnes() {
         val l = StringLayout(28, 40); val plan = tuningPlan(l)
         assertEquals(KEYS.toSet(), plan.map { it.midi }.toSet()); assertEquals(8 + 2 * 12 + 3 * 68, plan.size); assertEquals(plan.size, plan.toSet().size)

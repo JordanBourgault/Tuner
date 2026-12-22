@@ -59,7 +59,9 @@ class AppModelTest {
         val on = strike(41, s().curve!!.stretch(41), 2.8); m.hear(on); assertEquals(StringTuner.Phase.BLOWS, s().string.phase); m.hear(on); m.hear(on); assertEquals(StringTuner.Phase.READY, s().string.phase)
         m.stringDone(Outcome.TUNED); assertEquals(PlanStep(41, 2, 3), s().step); assertEquals("a new string starts afresh", StringTuner.Phase.TUNE, s().string.phase)
         assertEquals(0.0, s().piano!!.run!!.results.single().cents!!, 1.5)
-        m.checkAlone(true); assertTrue(s().alone); m.checkAlone(false); m.stringDone(Outcome.BY_EAR)
+        val both = strike(41, s().curve!!.stretch(41), 2.8).let { a -> val o = strike(41, s().curve!!.stretch(41) - 5.0, 2.8); FloatArray(a.size) { (a[it] + 0.8f * o[it]) / 2 } }
+        m.hear(both); assertEquals("the second string is flat", -1, s().string.unison!!.side); assertEquals(5.0, s().string.unison!!.apart, 0.7)
+        m.checkAlone(true); assertTrue(s().alone); assertNull(s().string.unison); m.checkAlone(false); m.stringDone(Outcome.BY_EAR)
 
         val n = AppModel(app); val z = { n.state.value }; val again = z().pianos.single(); assertEquals(2, again.run!!.results.size)
         n.tunePiano(again); assertEquals(PlanStep(41, 3, 3), z().step); n.stringDone(Outcome.BY_EAR); assertEquals(PlanStep(42, 1, 3), z().step)

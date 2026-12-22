@@ -91,6 +91,9 @@ Steps for a 3-string note, with one wedge (confirm this pattern at the piano):
   heard almost everywhere; from about 25-35 c apart the app may say nothing, and once (F2, 50 c) it wrongly said "no beating".
 - App-tuned string: lights up when the reading is steady within tolerance (default 1.5 c) *after* firm test blows.
   The app asks for the blows, then reads again.
+- As built: a string matched by ear shows which way to turn. Beating alone cannot say, so the two pitches in the sound are
+  separated and the one nearer the first string's saved reading is taken for the first string. When the first string has
+  itself slipped by about as much as the two are apart, the side can be wrong; the screen says to trust the ear.
 - By-ear string: the user confirms. "Check this string" reads it alone, with the others muted.
 - Always available: back, skip (listed at the end), redo, jump to a note.
 
